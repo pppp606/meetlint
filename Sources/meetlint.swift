@@ -30,7 +30,8 @@
 // together next. It is cleared after every reply and told the questions suggested so far, so that it does not repeat them.
 // In a replay file, a batch whose first line is "@check" goes to the reviewer.
 //
-// The investigating claude may only read: Read, Grep, Glob, ls, and git through repo-git.sh, which runs read-only
+// The investigating claude may only read: Read, Grep, Glob, ls, git through repo-git.sh (and GitHub through repo-gh.sh,
+// when the user turned it on), which runs read-only
 // subcommands in the chosen repositories only. Anything else it tries is refused without asking. Its session is not saved.
 
 import AppKit
@@ -427,12 +428,26 @@ final class Investigator {
     var onExit: () -> Void = {}
 
     static let repoGit = options.bin + "/repo-git.sh"
+    static let repoGh = options.bin + "/repo-gh.sh"
     /// The repositories' own servers, copied from their settings while claude runs.
     static let mcpConfig = panelDirectory + "/mcp-config.json"
     /// With --permission-mode dontAsk, everything else is refused without asking, whatever mode the user's settings set:
     /// Read, Grep and Glob work only inside the --add-dir directories (the repositories and the saved meetings), and
     /// Bash only for ls and repo-git.sh.
-    static let readOnlyTools = ["Bash(ls:*)", "Bash(\(repoGit):*)"]
+    static var readOnlyTools: [String] {
+        ["Bash(ls:*)", "Bash(\(repoGit):*)"] + (Reach.gitHub ? ["Bash(\(repoGh):*)"] : [])
+    }
+
+    /// How to read GitHub, when the user let it (Reach.gitHub).
+    static var gitHubLines: String {
+        Reach.gitHub ? """
+        For the issues, pull requests, releases and CI runs of a repository's GitHub remote, run only
+        `\(repoGh) <repository> <issue list|issue view|pr list|pr view|pr diff|pr checks|release list|release view|run list|run view|search issues|search prs|search code|search commits> [arguments]`,
+        or `\(repoGh) <repository> api repos/OWNER/REPO/…` (GET only). It reads that repository only; plain gh is refused.
+        Use it when the code cannot tell: whether work is done or still open, what a pull request changes, why something was decided.
+
+        """ : ""
+    }
 
     /// What the user said the meeting is about, if anything.
     static func topicLine(_ topic: String) -> String {
@@ -471,7 +486,7 @@ final class Investigator {
         Search and read them with absolute paths. For git history, run only
         `\(repoGit) <repository> <log|show|blame|grep|diff|status|ls-files|ls-tree|rev-parse|shortlog|describe> [arguments]`;
         plain git commands are refused.
-        \(services)
+        \(gitHubLines)\(services)
         - If the batch holds a factual question, or a claim that needs checking, and \(sources) can answer it,
           investigate it and answer.
         - Otherwise (small talk, opinion, something the meeting already answered, something you already answered), reply
@@ -514,7 +529,7 @@ final class Investigator {
         Search and read them with absolute paths. For git history, run only
         `\(repoGit) <repository> <log|show|blame|grep|diff|status|ls-files|ls-tree|rev-parse|shortlog|describe> [arguments]`;
         plain git commands are refused.
-        \(services)
+        \(gitHubLines)\(services)
         Check what the lines state against the code\(servers.isEmpty ? " and its documentation" : ", its documentation and the services"): a few searches and reads
         of what it touches. Stop as soon as nothing contradicts it. Suggest a question only when you found one of these,
         and only with evidence you read:
@@ -559,6 +574,11 @@ final class Investigator {
         var environment = ProcessInfo.processInfo.environment
         environment["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"   // read each repository's CLAUDE.md
         environment["MEETING_PANEL_REPOS"] = repos.joined(separator: ":")   // what repo-git.sh lets it read
+        // What ToolGuard lets through: reading these folders, and running these scripts.
+        let sessions = FileManager.default.fileExists(atPath: Store.sessionsDirectory) ? [Store.sessionsDirectory] : []
+        environment["MEETLINT_READ_ROOTS"] = (repos + sessions).joined(separator: ":")
+        environment["MEETLINT_COMMANDS"] = ([Investigator.repoGit] + (Reach.gitHub ? [Investigator.repoGh] : [])).joined(separator: ":")
+        environment["MEETLINT_GITHUB"] = Reach.gitHub ? "1" : "0"
         process.environment = environment
         process.arguments = [
             "-p", "--model", model, "--no-session-persistence",
@@ -577,13 +597,15 @@ final class Investigator {
             FileManager.default.createFile(atPath: Investigator.mcpConfig, contents: data, attributes: [.posixPermissions: 0o600])
             process.arguments! += ["--mcp-config", Investigator.mcpConfig]
         }
-        if servers.isEmpty {
-            process.arguments! += ["--strict-mcp-config"]
-        } else if !others.isEmpty,
-                  let data = try? JSONSerialization.data(withJSONObject: ["deniedMcpServers": others.map { ["serverName": $0] }]),
-                  let settings = String(data: data, encoding: .utf8) {
-            process.arguments! += ["--settings", settings]
-        }
+        if servers.isEmpty { process.arguments! += ["--strict-mcp-config"] }
+        // ToolGuard runs before every Bash, Read, Grep and Glob call; without it, claude does not start.
+        guard let me = Bundle.main.executableURL?.path else { return nil }
+        let hook: [String: Any] = ["type": "command", "command": "'" + me.replacingOccurrences(of: "'", with: "'\\''") + "' --guard-tool"]
+        var settings: [String: Any] = ["hooks": ["PreToolUse": [["matcher": "Bash|Read|Grep|Glob", "hooks": [hook]]]]]
+        if !servers.isEmpty && !others.isEmpty { settings["deniedMcpServers"] = others.map { ["serverName": $0] } }
+        guard let data = try? JSONSerialization.data(withJSONObject: settings),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        process.arguments! += ["--settings", json]
         let refused = servers.flatMap(\.disallowedTools)
         if !refused.isEmpty { process.arguments! += ["--disallowedTools", refused.joined(separator: ",")] }
         process.standardInput = input
@@ -2236,7 +2258,11 @@ final class Store: ObservableObject {
         case "Read": return "Reading " + ((input["file_path"] as? String ?? "") as NSString).lastPathComponent
         case "Grep": return "Searching for " + short("pattern")
         case "Glob": return "Looking for files: " + short("pattern")
-        case "Bash": return "Running " + short("command")
+        case "Bash":
+            let command = input["command"] as? String ?? ""
+            if command.hasPrefix(Investigator.repoGh) { return "Reading GitHub: " + command.dropFirst(Investigator.repoGh.count).trimmingCharacters(in: .whitespaces).split(separator: " ").dropFirst().prefix(4).joined(separator: " ") }
+            if command.hasPrefix(Investigator.repoGit) { return "Reading git history" }
+            return "Running " + short("command")
         default:
             if let server = chosenServers.first(where: { tool.hasPrefix($0.toolPrefix + "__") }) {
                 let query = short("query")
@@ -4058,6 +4084,7 @@ struct SettingsView: View {
     @State private var statusLine = AppBundle.statusLineShown
     @State private var statusLineOutput = ""
     @State private var checkUpdates = Updates.enabled
+    @State private var gitHub = Reach.gitHub
 
     var body: some View {
         // Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of
@@ -4073,6 +4100,11 @@ struct SettingsView: View {
                 note(options.languageGiven
                      ? "Set by --language or --locale when Meetlint was started."
                      : "What is transcribed, what Claude writes in, and which technical terms it corrects. A meeting under way keeps its language; the next one uses this.")
+            }
+            Section {
+                Toggle("Let Claude read GitHub", isOn: Binding(get: { gitHub }, set: { Reach.gitHub = $0; gitHub = $0 }))
+            } footer: {
+                note("Issues, pull requests, releases and CI runs of the chosen repositories' GitHub remotes, with gh as you are signed in. Only reading, and only those repositories: anything else is refused. Off, Claude cannot use gh at all. From the next meeting.")
             }
             if AppBundle.contents != nil {
                 Section {
@@ -4111,6 +4143,110 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// What the investigating claude may read beyond the chosen folders, as the user set it in Settings. Off until turned
+/// on; off, claude has no way to reach it (ToolGuard refuses whatever is not allowed here).
+enum Reach {
+    /// Issues, pull requests, releases, CI runs and code search of the repositories' GitHub remotes, through
+    /// repo-gh.sh and gh as the user is signed in.
+    static var gitHub: Bool {
+        get { UserDefaults.standard.bool(forKey: "readGitHub") }
+        set { UserDefaults.standard.set(newValue, forKey: "readGitHub") }
+    }
+}
+
+/// The PreToolUse hook of the investigating claudes: it refuses any Bash command but ls (in the folders it may read),
+/// repo-git.sh and, when reading GitHub is on, repo-gh.sh; and any Read, Grep or Glob outside those folders. It decides
+/// before permission rules do, so allow rules in the user's own settings (Bash(gh:*), Read(~/**)) cannot widen what the
+/// meeting can reach. It only refuses: what it lets through still needs Meetlint's own allow rules.
+enum ToolGuard {
+    static func run() -> Never {
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        let environment = ProcessInfo.processInfo.environment
+        let roots = (environment["MEETLINT_READ_ROOTS"] ?? "").split(separator: ":").map { resolve(String($0)) }
+        let commands = Set((environment["MEETLINT_COMMANDS"] ?? "").split(separator: ":").map(String.init))
+        guard let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any],
+              let tool = event["tool_name"] as? String else { refuse("Meetlint could not read the tool call") }
+        let arguments = event["tool_input"] as? [String: Any] ?? [:]
+        guard !roots.isEmpty else { refuse("Meetlint did not say which folders may be read") }
+        switch tool {
+        case "Bash":
+            guard let command = arguments["command"] as? String, let words = words(command), let first = words.first else {
+                refuse("Run one command at a time, without ;, &, |, <, >, $ or backquotes outside single quotes")
+            }
+            if first == "ls" {
+                for word in words.dropFirst() where !word.hasPrefix("-") {
+                    guard inside(word, roots) else { refuse("ls only in the chosen repositories") }
+                }
+            } else if !commands.contains(first) {
+                refuse("Only ls and \(commands.sorted().joined(separator: " and ")) can be run here")
+            }
+        case "Read", "Grep", "Glob":
+            let key = tool == "Read" ? "file_path" : "path"
+            guard let path = arguments[key] as? String, !path.isEmpty else {
+                refuse("Give \(key) as an absolute path inside a chosen repository")
+            }
+            guard inside(path, roots) else { refuse("\(path) is outside the chosen repositories") }
+            if tool == "Glob", let pattern = arguments["pattern"] as? String, pattern.hasPrefix("/") || pattern.hasPrefix("~") || pattern.contains("..") {
+                refuse("Give the Glob pattern relative to path")
+            }
+        default:
+            break   // MCP tools: Meetlint's allow and deny rules decide
+        }
+        exit(0)
+    }
+
+    static func refuse(_ reason: String) -> Never {
+        FileHandle.standardError.write(Data(("Refused by Meetlint: " + reason + "\n").utf8))
+        exit(2)
+    }
+
+    static func resolve(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardized.resolvingSymlinksInPath().path
+    }
+
+    static func inside(_ path: String, _ roots: [String]) -> Bool {
+        guard path.hasPrefix("/") || path.hasPrefix("~"), !path.split(separator: "/").contains("..") else { return false }
+        let real = resolve(path)
+        return roots.contains { real == $0 || real.hasPrefix($0 + "/") }
+    }
+
+    /// The words of a simple command, quotes removed; nil if it has anything a shell would run or redirect.
+    static func words(_ command: String) -> [String]? {
+        var words: [String] = []
+        var word = ""
+        var inWord = false
+        var iterator = command.makeIterator()
+        while let c = iterator.next() {
+            switch c {
+            case "'":
+                inWord = true
+                while true {
+                    guard let d = iterator.next() else { return nil }
+                    if d == "'" { break }
+                    word.append(d)
+                }
+            case "\"":
+                inWord = true
+                while true {
+                    guard let d = iterator.next() else { return nil }
+                    if d == "\"" { break }
+                    if "$`\\!".contains(d) { return nil }
+                    word.append(d)
+                }
+            case " ", "\t":
+                if inWord { words.append(word); word = ""; inWord = false }
+            case ";", "&", "|", "<", ">", "`", "$", "(", ")", "{", "}", "\\", "\n", "\r", "!":
+                return nil
+            default:
+                inWord = true
+                word.append(c)
+            }
+        }
+        if inWord { words.append(word) }
+        return words
     }
 }
 
@@ -4213,7 +4349,15 @@ enum Updates {
     NSApp.activate(ignoringOtherApps: true)
 }
 
+/// `meetlint --guard-tool` is the hook the investigating claude runs before each tool (ToolGuard); otherwise the window.
 @main
+enum Main {
+    static func main() {
+        if CommandLine.arguments.dropFirst().first == "--guard-tool" { ToolGuard.run() }
+        MeetingPanelApp.main()
+    }
+}
+
 struct MeetingPanelApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var store: Store

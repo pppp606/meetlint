@@ -436,11 +436,20 @@ Points to keep in mind:
 - **The meeting transcript is sent to Claude (Anthropic's API).** Speech recognition runs entirely on device, but once Claude Code reads the transcript,
   the full text of every utterance, yours and the other participants', leaves your Mac. That rules it out for some meetings. Decide for each meeting whether it is acceptable.
   Meetlint itself sends nothing anywhere, apart from asking GitHub for the latest version (Meetlint.app, if you let it).
-- **What the window's Claude may do.** It runs with `--permission-mode dontAsk`, whatever mode your settings choose: it
-  reads only inside the repositories you chose (and the saved meetings), runs only `ls` and `repo-git.sh` (read-only git
-  subcommands, without options that write files or start programs), and uses only the tools of the services you check
-  whose names say they read. Everything else is refused without asking. Allow rules in your own settings still apply,
-  so a broad one (such as `Bash(python3:*)`) would apply to it too.
+- **What the window's Claude may do.** It runs with `--permission-mode dontAsk`, whatever mode your settings choose,
+  and with a hook Meetlint gives it (`meetlint --guard-tool`, run before every Bash, Read, Grep and Glob call): it
+  reads only inside the repositories you chose (and the saved meetings), runs only `ls` there, `repo-git.sh` (read-only
+  git subcommands, without options that write files or start programs) and, if you turned it on, `repo-gh.sh`; and
+  uses only the tools of the services you check whose names say they read. Everything else is refused without asking.
+  The hook decides before permission rules, so allow rules in your own settings (`Bash(gh:*)`, `Read(~/**)`) do not
+  widen it.
+- **GitHub, if you let it.** Settings → **Let Claude read GitHub** (off until you turn it on) lets the window's Claude
+  read the issues, pull requests, releases and CI runs of the chosen repositories' GitHub remotes (`origin` on
+  github.com), with [gh](https://cli.github.com) as you are signed in, through `repo-gh.sh`: `issue list|view`,
+  `pr list|view|diff|checks`, `release list|view`, `run list|view`, `search issues|prs|code|commits`, and `api` GETs
+  under `repos/OWNER/REPO/`. It always passes the repository itself and refuses `--web`, request bodies, other methods
+  and anything naming another repository or host. Off, Claude cannot run gh at all. If you have a GitHub MCP server,
+  you can check it among the services instead or as well.
 - Transcripts, logs and saved meetings in `~/.local/share/meetlint` are readable by your user only.
 - Claude Code runs once per batch of utterances: at most 120 times per hour at the default 30-second interval, plus once for each trigger phrase.
   Delivering every utterance separately (`--interval 0`) means several hundred runs per hour; in the author's meetings (in Japanese)
