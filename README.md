@@ -1,6 +1,31 @@
 # Meetlint
 
-A command-line tool that captures the audio playing on your Mac (for example, the other participants in an online meeting)
+Meetlint brings Claude Code into your engineering meetings. When a question comes up ("how does this work right now?",
+"what's the status of that ticket?", "why did we decide this?"), Claude Code looks it up in your repositories, and in
+GitHub and the MCP servers you choose, and shows the answer on your screen a few seconds later, with references. It also
+points out when what the meeting decides conflicts with the code, the specs or earlier decisions.
+
+![Meetlint answering a question during a meeting](assets/screenshot.jpg)
+
+- Transcription runs on your Mac, with Apple's on-device speech recognition.
+- Claude Code only reads: anything that would change something is refused (see "What the window's Claude may do" in
+  [Things to know](#things-to-know)).
+- It uses the Claude Code and the plan you already have. There is no Meetlint account or server.
+- After the meeting, `/meetlint-recap` in Claude Code picks up the tasks, decisions and open questions.
+
+Requires macOS 26 on Apple silicon and [Claude Code](https://claude.com/claude-code). Download `Meetlint.dmg` from
+[Releases](https://github.com/pppp606/meetlint/releases/latest), or:
+
+```sh
+brew install --cask pppp606/tap/meetlint
+```
+
+[Website](https://meetlint.ppppp303.workers.dev/) · [Demo video](https://youtu.be/M4oFPx-Axu4) ·
+[Release notes](https://meetlint.ppppp303.workers.dev/releases/)
+
+## What is in this repository
+
+Meetlint.app (the window above), and what it is built on. At its core is a command-line tool that captures the audio playing on your Mac (for example, the other participants in an online meeting)
 and your microphone, and transcribes both in real time with Apple's on-device speech recognition (SpeechAnalyzer / SpeechTranscriber).
 The two are recognized separately, so every utterance is labeled `others` or `me`.
 It comes with Claude Code skills that feed the live transcript to a local Claude Code session, so it can act on the meeting as it happens:
@@ -469,6 +494,12 @@ Points to keep in mind:
 
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md), and on the
 [site](https://meetlint.ppppp303.workers.dev/releases/).
+
+## Contributing
+
+Feature requests, bug reports and real-world use cases are welcome in
+[Issues](https://github.com/pppp606/meetlint/issues). Implementation is handled by the maintainer, so pull requests are
+not accepted. The code is open so that you can see for yourself what Meetlint does.
 
 ## License
 
