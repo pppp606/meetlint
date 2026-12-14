@@ -3,7 +3,7 @@
 What changed in each version of Meetlint. The release on GitHub takes its notes from here
 (`scripts/release-notes.sh <version>`), and the site shows them at https://meetlint.ppppp303.workers.dev/releases/.
 
-## Unreleased
+## 0.1.2 — 2026-12-14
 
 ### New
 - **Read GitHub, if you let it.** Settings → *Let Claude read GitHub* (off until you turn it on) lets the window's Claude
