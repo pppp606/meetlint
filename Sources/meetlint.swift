@@ -657,17 +657,44 @@ enum Summarizer {
 
     static var instructions: String {
         japanese ? """
-            あなたは会議の記録係です。音声認識による文字起こし（聞き間違いを含む）を読み、いま話された内容の要点をまとめます。
-            - 要点は最大2つ。1つ40字以内の日本語の文にし、1行に1つ、行頭に「・」を付ける。
-            - 発言をそのまま写さない。何の話で、何が決まったか、誰が何をするかを、短くまとめ直す。
-            - 話し手が言ったことだけを書く。文字起こしにないことを推測で補わない。要点のほかには何も書かない。
+            あなたは会議の記録係です。音声認識による文字起こし（聞き間違いを含む）を読み、直前の発話の要点をまとめます。
+            発言をそのまま写さず、短くまとめ直す。話し手が言ったことだけを書き、推測で内容を足さない。
             """ : """
-            You take notes for a meeting. Read a speech-recognition transcript (it contains misheard words) and summarize the
-            key points of what was just said.
-            - At most 2 points, each one sentence of at most 15 words in \(options.language), one per line, starting with "- ".
-            - Do not copy what was said. Restate briefly what it was about, what was decided, and who does what.
-            - Write only what was said. Do not guess at anything not in the transcript. Write nothing but the points.
+            You take notes for a meeting. Read a speech-recognition transcript (it contains misheard words) and summarize
+            the key points of the latest speech, in \(options.language). Restate briefly instead of copying what was said.
+            Write only what was said; do not add anything by guessing.
             """
+    }
+
+    // The small on-device model leaves out what a point is about ("QA中 on beta") when told to include it, but fills a
+    // field for it: the subject, carried over from the summaries before when the latest speech does not name it. It is
+    // given only their subjects: given their points, it copied them into new ones.
+    @Generable struct Japanese {
+        @Guide(description: "直前の発話が、どの機能・画面・作業・不具合の話をしているか。その名前を短く。工程（QA、リリースなど）・環境名・日程・人の名前ではなく、開発や作業の対象を書く。直前の発話で名前が出ていなければ、「これまでの話の対象」の最初（いちばん新しいもの）を引き継ぐ。直前の発話が別の件に移ったら、その件の名前にする。何も手がかりがなければ空にする")
+        var subject: String
+        @Guide(description: "その対象について、何が話され、何が決まり、誰が何をするか。1つ40字以内の日本語の文", .count(1...2))
+        var points: [String]
+    }
+
+    // English: the points first, then their subject; asked first, the subject stuck to the earlier one.
+    @Generable struct English {
+        @Guide(description: "What was said, what was decided, who does what. Each one sentence of at most 15 words", .count(1...2))
+        var points: [String]
+        @Guide(description: "The feature, screen, task or bug these points are about, as its short name. Not a step such as QA or release, an environment, a date or a person. Only when the latest speech names no such thing (it says it or that, or talks only of QA or release) use the latest of the subjects so far. Empty if nothing tells")
+        var subject: String
+    }
+
+    /// What the model is told besides the latest speech: the meeting's topic and the latest subjects, newest first.
+    static func context(topic: String, subjects: [String]) -> String {
+        var lines: [String] = []
+        let topic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !topic.isEmpty { lines.append((japanese ? "会議の話題: " : "Meeting topic: ") + topic) }
+        let recent = Array(subjects.reversed().prefix(3))
+        if !recent.isEmpty {
+            lines.append(japanese ? "これまでの話の対象（新しい順）: " + recent.joined(separator: "、")
+                                  : "Subjects so far (latest first): " + recent.joined(separator: ", "))
+        }
+        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n\n"
     }
 
     /// "[others 6.5-10.8 recv 12.2s] text" becomes "Others: text".
@@ -679,19 +706,26 @@ enum Summarizer {
         return "\(speaker): \(text)"
     }
 
-    static func summarize(_ transcript: String) async throws -> [String] {
+    /// The subject ("" if none) and the points, each led by the subject: "プラン変更機能: ベータ環境でQA中".
+    static func summarize(_ transcript: String, context: String = "") async throws -> (subject: String, points: [String]) {
         let model = SystemLanguageModel.default
         guard case .available = model.availability else { throw Failure.unavailable("\(model.availability)") }
         let session = LanguageModelSession(model: model, instructions: instructions)
-        let response = try await session.respond(
-            to: (japanese ? "直前の発話:\n" : "Latest speech:\n") + transcript,
-            options: GenerationOptions(maximumResponseTokens: 200))
-        // The model does not always keep to the format: take each non-empty line as a point, at most two.
-        return response.content.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-・*• 　\t")) }
+        let prompt = context + (japanese ? "直前の発話:\n" : "Latest speech:\n") + transcript
+        let options = GenerationOptions(maximumResponseTokens: 300)
+        let subject: String, points: [String]
+        if japanese {
+            let summary = try await session.respond(to: prompt, generating: Japanese.self, options: options).content
+            (subject, points) = (summary.subject, summary.points)
+        } else {
+            let summary = try await session.respond(to: prompt, generating: English.self, options: options).content
+            (subject, points) = (summary.subject, summary.points)
+        }
+        let about = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (about, points.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-・*• 　\t\n")) }
             .filter { !$0.isEmpty }
             .prefix(2)
-            .map { $0 }
+            .map { about.isEmpty || $0.hasPrefix(about) ? $0 : "\(about): \($0)" })
     }
 }
 
@@ -1009,6 +1043,8 @@ final class Store: ObservableObject {
     private var reviewCards: [Card] = []
     /// The utterances of the last few minutes, given to the reviewer so that it knows what was already said.
     private var recentLines: [(time: Date, line: String)] = []
+    /// What the summaries were about, oldest first (Summarizer.context).
+    var summarySubjects: [String] = []
     private var flushTimer: Timer?
     private var replayTimer: Timer?
 
@@ -1460,6 +1496,7 @@ final class Store: ObservableObject {
         checkLines = []
         reviewedLines = []
         recentLines = []
+        summarySubjects = []
         flushTimer?.invalidate()
         pending = []
         pendingCheck = false
@@ -1785,12 +1822,15 @@ final class Store: ObservableObject {
         summarySince = nil
         summarizing = true
         let meeting = self.meeting
+        // What was talked about before, so that the model can tell what the latest speech is about when it does not say.
+        let context = Summarizer.context(topic: topic, subjects: summarySubjects)
         Task {
             var points: [String] = []
             var unavailable: String?
             var heard: [String]?
             var used: [String: Any]?
-            do { points = try await Summarizer.summarize(text) }
+            var subject = ""
+            do { (subject, points) = try await Summarizer.summarize(text, context: context) }
             catch Summarizer.Failure.unavailable(let reason) { unavailable = reason }
             catch {}   // that part could not be summarized (the model's safety checks, …): go on with the next
             // A technical term it may have misheard: Haiku corrects it from the transcript (in the summary only).
@@ -1813,6 +1853,10 @@ final class Store: ObservableObject {
                                       message: "They are made with Apple Intelligence on this Mac, which cannot be used now (\(unavailable)). Answers still appear."))
                 } else if !points.isEmpty, store.meeting == meeting {
                     if let used { store.count(["usage": used], as: .terms) }
+                    if !subject.isEmpty {
+                        store.summarySubjects.removeAll { $0 == subject }
+                        store.summarySubjects.append(subject)
+                    }
                     let card = Card(summary: points)
                     card.heardSummary = heard
                     store.cards.insert(card, at: 0)

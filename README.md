@@ -240,6 +240,9 @@ Apple Intelligence's on-device model, so the meeting does not leave it: every ut
 only the batches triage lets through) is collected until 250 characters, or for 60 seconds once there are about 80, as
 in [mimitoki](https://github.com/pppp606/mimitoki). A request can take several seconds, which is fine for summaries.
 Without Apple Intelligence a notice says so and the answers still appear; `--no-summary` turns them off.
+Each point starts with what it is about ("プラン変更機能: ベータ環境でQA中"): the feature or task the speech names, or,
+when it only says "it" or talks of QA or a release, the one the summaries before were about (the model is told the
+meeting's topic and their latest subjects, not their points, which it would copy).
 
 Unless started with `--no-suggest`, the window also points out what
 the meeting should settle while everyone is there, so that building it afterwards does not run into a contradiction nobody
