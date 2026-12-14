@@ -233,7 +233,8 @@ kept running for the whole meeting. That claude works in a folder of its own (`~
 given every chosen repository alike with `--add-dir`, so no repository comes first; each one's `CLAUDE.md` is read too
 (`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`). Each answer is a card, newest first, with
 **Copy** (the answer as Markdown) and **Ask** (the speech bubble: type a question about the answer, or something else to
-look into, and the same claude answers it under the card; Return sends, Option-Return starts a new line).
+look into, and the same claude answers it under the card; Return sends, Shift-Return starts a new line, and Esc,
+until the answer comes, takes the question back into the field, as in Claude Code).
 A card appears once claude starts looking into a batch, so batches it decides are not worth an answer never show up.
 Between the answers, **Summary** rows sum up what was just said in at most two points. They are made on this Mac with
 Apple Intelligence's on-device model, so the meeting does not leave it: every utterance (read from `current.log`, not

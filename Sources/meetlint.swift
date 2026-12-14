@@ -606,6 +606,16 @@ final class Investigator {
         try? input.fileHandleForWriting.write(contentsOf: data)
     }
 
+    /// Stops the reply being written, as Esc does in Claude Code: claude ends the turn with an error result and takes
+    /// the next message as usual.
+    func interrupt() {
+        let request: [String: Any] = ["type": "control_request", "request_id": UUID().uuidString,
+                                      "request": ["subtype": "interrupt"]]
+        guard var data = try? JSONSerialization.data(withJSONObject: request) else { return }
+        data.append(0x0A)
+        try? input.fileHandleForWriting.write(contentsOf: data)
+    }
+
     func stop() {
         try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
@@ -850,6 +860,7 @@ final class Card: ObservableObject, Identifiable {
     @Published var copied = false
     @Published var asking = false    // the question field under the card is open
     @Published var draft = ""
+    var stateBeforeAsking = State.done
     /// The preparation before the meeting (Store.prepare): it goes through the investigating claude like an answer,
     /// but is shown as Store.prep, never as a card.
     var isPrep = false
@@ -1007,6 +1018,12 @@ final class Store: ObservableObject {
     private var investigator: Investigator?
     // claude answers queued messages together in one turn, so only one message is sent at a time: the head of the queue.
     private var queue: [(card: Card, deeper: Bool, text: String)] = []
+    /// The card whose question was sent last, which Esc takes back while it is not answered.
+    @Published var lastAsked: Card?
+    /// The reply being written was stopped (cancelQuestion): its result is dropped.
+    private var interrupted = false
+    /// A question was taken back after claude saw it: the next one says so.
+    private var withdrawn = false
     private var follow: Process?
     private var startedTranscriber = false
     private var transcriberStoppedAt: Date?
@@ -1178,6 +1195,9 @@ final class Store: ObservableObject {
         investigator?.stop()
         investigator = nil
         queue = []
+        interrupted = false
+        withdrawn = false
+        lastAsked = nil
     }
 
     private func preparationRequest(_ topic: String) -> String {
@@ -1486,6 +1506,9 @@ final class Store: ObservableObject {
         investigator?.stop()
         investigator = nil
         queue = []
+        interrupted = false
+        withdrawn = false
+        lastAsked = nil
         reviewer?.stop()
         reviewer = nil
         reviewing = false
@@ -1749,10 +1772,14 @@ final class Store: ObservableObject {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !card.busy else { return }
         card.error = ""
+        card.stateBeforeAsking = card.state
         card.followUps.append((question, ""))
         card.draft = ""
         card.asking = false
-        enqueue(card, deeper: true, text: """
+        lastAsked = card
+        let note = withdrawn ? "(The user took back the question they asked before this one: leave it unanswered.)\n\n" : ""
+        withdrawn = false
+        enqueue(card, deeper: true, text: note + """
             The user, not the meeting, asks you this about the lines below and your answer to them. Investigate as much as it
             needs, with the repositories and services above, and answer it in the same short format, without repeating what
             you already said. It is never answered with `·`.
@@ -1766,6 +1793,31 @@ final class Store: ObservableObject {
             The user's question:
             \(question)
             """)
+    }
+
+    /// Whether the question last asked on this card can still be taken back: it is waiting or being answered.
+    func canCancelQuestion(_ card: Card) -> Bool {
+        !card.isPrep && !card.followUps.isEmpty && queue.contains { $0.card === card && $0.deeper } && !(interrupted && queue.first?.card === card)
+    }
+
+    /// Takes back the question last asked on a card, as Esc does in Claude Code: one still waiting leaves the queue, the
+    /// one being answered is interrupted. The question goes back into the field, to be changed and sent again.
+    func cancelQuestion(_ card: Card) {
+        guard canCancelQuestion(card), let index = queue.lastIndex(where: { $0.card === card && $0.deeper }) else { return }
+        let question = card.followUps.removeLast().question
+        card.live = ""
+        card.activity = ""
+        card.draft = question
+        card.asking = true
+        if lastAsked === card { lastAsked = nil }
+        if index == 0 {
+            interrupted = true
+            withdrawn = true   // claude has seen it
+            investigator?.interrupt()
+        } else {
+            queue.remove(at: index)
+            card.state = card.stateBeforeAsking
+        }
     }
 
     /// Reads what the transcriber adds to current.log, for the summaries. start.sh empties the file when it starts one.
@@ -2094,12 +2146,26 @@ final class Store: ObservableObject {
             item.card.activity = ""
         }
         queue = []
+        interrupted = false
+        withdrawn = false
+        lastAsked = nil
     }
 
     private func handle(_ event: [String: Any]) {
         readLimits(event)
         guard let type = event["type"] as? String else { return }
         guard let head = queue.first?.card else { return }
+        if interrupted {
+            // What the stopped reply still writes is dropped; its result ends it.
+            guard type == "result" else { return }
+            interrupted = false
+            queue.removeFirst()
+            head.state = head.stateBeforeAsking
+            head.live = ""
+            head.activity = ""
+            sendHead()
+            return
+        }
         switch type {
         case "stream_event":
             guard let inner = event["event"] as? [String: Any],
@@ -2123,6 +2189,7 @@ final class Store: ObservableObject {
             }
         case "result":
             let (card, deeper, _) = queue.removeFirst()
+            if deeper, lastAsked === card { lastAsked = nil }
             let text = (event["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if card.isPrep {
                 count(event, as: .answers)
@@ -2543,6 +2610,15 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Esc takes back the question just sent, as in Claude Code, while it is not answered (a question field
+            // being typed in takes Esc first, to close).
+            if let card = store.lastAsked, store.canCancelQuestion(card) {
+                Button("") { store.cancelQuestion(card) }
+                    .keyboardShortcut(.cancelAction)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
             header
             Divider()
             if !shownNotices.isEmpty {
@@ -3391,6 +3467,13 @@ struct CardView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if store.canCancelQuestion(card) {
+                        Spacer(minLength: 8)
+                        Button("Cancel") { store.cancelQuestion(card) }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                            .help("Take the question back and edit it (Esc)")
+                    }
                 }
                 if !card.live.isEmpty {
                     markdown(card.live).opacity(0.7)
@@ -3449,25 +3532,33 @@ struct SummaryRow: View {
     }
 }
 
-/// The field under a card for asking claude about it. Return sends; Option-Return starts a new line.
+/// The field under a card for asking claude about it. Return sends; Shift-Return (or Option-Return) starts a new line;
+/// Esc closes it.
 struct QuestionField: View {
     @ObservedObject var card: Card
     @EnvironmentObject var store: Store
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    @State private var height: CGFloat = 0
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
-            TextField("Ask about this, or what to look into", text: $card.draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(3...8)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+            ChatInput(text: $card.draft, focused: $focused, height: $height,
+                      onSubmit: { store.ask(card, card.draft) },
+                      onCancel: { card.asking = false })
+                .frame(height: height)
+                .overlay(alignment: .topLeading) {
+                    if card.draft.isEmpty {
+                        Text("Ask about this, or what to look into")
+                            .font(.system(size: NSFont.systemFontSize))
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, ChatInput.inset.width + 5)
+                            .padding(.top, ChatInput.inset.height)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8)
                     .stroke(focused ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.3)))
-                .focused($focused)
-                .onSubmit { store.ask(card, card.draft) }
-                .onExitCommand { card.asking = false }
             Button {
                 store.ask(card, card.draft)
             } label: {
@@ -3475,10 +3566,121 @@ struct QuestionField: View {
             }
             .buttonStyle(.borderless)
             .disabled(card.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .help("Send")
+            .help("Send (Return). Shift-Return starts a new line")
             .accessibilityLabel("Send")
         }
-        .onAppear { focused = true }
+    }
+}
+
+/// A text view for typing a question, as chat apps have it: Return sends and Shift-Return starts a new line. SwiftUI's
+/// TextField cannot tell the two apart. Return that confirms Japanese input (marked text) goes to the input method, so
+/// it never sends. It grows with its text, from three lines to eight, then scrolls.
+struct ChatInput: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    @Binding var height: CGFloat
+    var onSubmit: () -> Void
+    var onCancel: () -> Void
+
+    static let inset = NSSize(width: 7, height: 9)
+
+    final class TextView: NSTextView {
+        var onFocus: (Bool) -> Void = { _ in }
+        override func becomeFirstResponder() -> Bool {
+            let became = super.becomeFirstResponder()
+            if became { onFocus(true) }
+            return became
+        }
+        override func resignFirstResponder() -> Bool {
+            let resigned = super.resignFirstResponder()
+            if resigned { onFocus(false) }
+            return resigned
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ChatInput
+        init(_ parent: ChatInput) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+            resize(textView)
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)):
+                let flags = NSApp.currentEvent?.modifierFlags ?? []
+                if flags.contains(.shift) || flags.contains(.option) {
+                    textView.insertNewlineIgnoringFieldEditor(nil)
+                } else {
+                    parent.onSubmit()
+                }
+                return true
+            case #selector(NSResponder.insertLineBreak(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onCancel()
+                return true
+            default:
+                return false
+            }
+        }
+
+        func resize(_ textView: NSTextView) {
+            guard let layout = textView.layoutManager, let container = textView.textContainer,
+                  let font = textView.font else { return }
+            layout.ensureLayout(for: container)
+            let line = layout.defaultLineHeight(for: font)
+            let used = layout.usedRect(for: container).height
+            let wanted = min(max(used, line * 3), line * 8) + ChatInput.inset.height * 2
+            if abs(wanted - parent.height) > 0.5 {
+                DispatchQueue.main.async { self.parent.height = wanted }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        let textView = TextView()
+        textView.delegate = context.coordinator
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.font = .systemFont(ofSize: NSFont.systemFontSize)
+        textView.textContainerInset = Self.inset
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = text
+        textView.onFocus = { focused in DispatchQueue.main.async { self.focused = focused } }
+        scroll.documentView = textView
+        DispatchQueue.main.async {
+            context.coordinator.resize(textView)
+            textView.window?.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scroll.documentView as? NSTextView else { return }
+        if textView.string != text, !textView.hasMarkedText() {
+            textView.string = text
+            context.coordinator.resize(textView)
+        }
     }
 }
 
