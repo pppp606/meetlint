@@ -11,6 +11,8 @@ look up technical questions in your repository, or collect the issues the meetin
 - macOS 26 or later on Apple silicon. Xcode (`swiftc`) to build it yourself; a release comes built. No external libraries.
 - The "System Audio Recording" and "Microphone" permissions for the terminal you launch it from
   (System Settings → Privacy & Security → Screen & System Audio Recording, and → Microphone).
+- For Meetlint.app and the skills, [Claude Code](https://claude.com/claude-code), installed and signed in. To let the
+  window's Claude read GitHub (optional, off until you turn it on), [gh](https://cli.github.com), signed in.
 - The speech recognition model for the language you transcribe. The default language is the Mac's if it is Japanese (`ja-JP`), English (`en-US`) otherwise.
   This is not the dictation language you add in System Settings, and System Settings cannot install it:
   the tool downloads it on the first run (`Downloading the speech recognition model …`), which needs a network connection.
@@ -216,7 +218,7 @@ That command gets the same input, and its output follows the indicator (`🔴 RE
 
 `make uninstall` puts the status line back as it was. To leave `settings.json` alone, run `make install STATUSLINE=no` and set it up by hand as above.
 
-## Showing the answers in a window instead (prototype)
+## Showing the answers in a window instead
 
 `meetlint` listens to the meeting without a Claude Code session and shows what Claude finds out in a small window
 (the pin button in its header keeps it in front of other windows):
@@ -299,7 +301,8 @@ transcriber if the window started it.
 
 - The investigating claude may only read: `Read`, `Grep`, `Glob`, `ls`, and git through `repo-git.sh`, which runs read-only
   subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.
-  It may also search the services you check under **Also search** (see below).
+  It may also search the services you check under **Also search** (see below), and read GitHub if you let it (see
+  Things to know).
 - Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--topic <text>` (what the meeting is about; prepares for it first), `--service <name>` (an MCP server
   to search, as `claude mcp list` names it; repeat for several), `--model <model>`, `--language <language>` (of the answers) and `--locale <locale>` (for the transcriber), which replace the
   language in Settings (given one, the other follows it: Japanese, or English otherwise),
@@ -461,6 +464,11 @@ Points to keep in mind:
 - A Monitor lasts at most 30 minutes. The skills re-arm it when it expires and pick up the utterances that arrived in between.
 - Two recognizers run at the same time, one per source.
 - Languages other than Japanese have not been tested by the author.
+
+## Changes
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md), and on the
+[site](https://meetlint.ppppp303.workers.dev/releases/).
 
 ## License
 
