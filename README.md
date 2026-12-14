@@ -10,7 +10,8 @@ points out when what the meeting decides conflicts with the code, the specs or e
 - Transcription runs on your Mac, with Apple's on-device speech recognition.
 - Claude Code only reads: anything that would change something is refused (see "What the window's Claude may do" in
   [Things to know](#things-to-know)).
-- It uses the Claude Code and the plan you already have. There is no Meetlint account or server.
+- It uses the Claude Code and the plan you already have. There is no Meetlint account or server; where your meeting's
+  data goes is in [PRIVACY.md](PRIVACY.md).
 - After the meeting, `/meetlint-recap` in Claude Code picks up the tasks, decisions and open questions.
 
 Requires macOS 26 on Apple silicon and [Claude Code](https://claude.com/claude-code). Download `Meetlint.dmg` from
