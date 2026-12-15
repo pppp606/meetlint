@@ -109,7 +109,7 @@ words.sort(key=len, reverse=True)
 minimum = int(os.environ.get("MEETLINT_FILLER_MIN_CHARS") or min_chars.get(lang, 1))
 left = 0
 for line in open(sys.argv[1], encoding="utf-8"):
-    text = re.sub(r"^\[[a-z]+ [0-9.]+-[0-9.]+ recv [0-9.]+s\] ?", "", line.rstrip("\n")).lower()
+    text = re.sub(r"^\[[a-z]+ [0-9.]+-[0-9.]+ recv [0-9.]+s( voice [0-9]+)?\] ?", "", line.rstrip("\n")).lower()
     # Split at punctuation, then strip fillers (and spaces) from the front of each piece until none is left.
     # Count what remains, without spaces.
     for piece in re.split(r"\n", "".join("\n" if unicodedata.category(c).startswith(("P", "S")) and c != "-" else c for c in text)):
@@ -169,14 +169,14 @@ triage_prompt="${triage_prompt/ANSWERS/$answers}"
 utterances() {
     awk -v from="$1" -v to="$2" -v since="$3" '
         NR > to { exit }
-        NR > from && match($0, /^\[(others|me) [0-9.]+-[0-9.]+ recv [0-9.]+s\]/) {
-            head = substr($0, 1, RLENGTH); sub(/.* recv /, "", head); sub(/s\]$/, "", head)
+        NR > from && match($0, /^\[(others|me) [0-9.]+-[0-9.]+ recv [0-9.]+s( voice [0-9]+)?\]/) {
+            head = substr($0, 1, RLENGTH); sub(/.* recv /, "", head); sub(/s( voice [0-9]+)?\]$/, "", head)
             if (head + 0 >= since) print
         }' "$log"
 }
 
 recv_of() {
-    printf '%s' "$1" | sed -n 's/^\[[a-z]* [0-9.]*-[0-9.]* recv \([0-9.]*\)s\].*/\1/p'
+    printf '%s' "$1" | sed -n 's/^\[[a-z]* [0-9.]*-[0-9.]* recv \([0-9.]*\)s\( voice [0-9]*\)\{0,1\}\].*/\1/p'
 }
 
 # The triage model runs as one claude process that is kept running for the whole meeting, so that only the first batch

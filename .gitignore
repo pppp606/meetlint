@@ -4,3 +4,4 @@ transcripts/
 .env
 .env.*
 dist/
+.build/

@@ -6,9 +6,11 @@ STATUSLINE ?= yes
 
 build: build/meetlint-listen build/meetlint
 
-build/meetlint-listen: Sources/meetlint-listen.swift
+# The transcriber is built with SwiftPM (Package.swift), for FluidAudio (--voices).
+build/meetlint-listen: Sources/meetlint-listen.swift Package.swift
 	mkdir -p build
-	swiftc -O -parse-as-library Sources/meetlint-listen.swift -o build/meetlint-listen
+	swift build -c release --product meetlint-listen
+	cp "$$(swift build -c release --show-bin-path)/meetlint-listen" build/meetlint-listen
 
 # The window that shows investigation results (see Sources/meetlint.swift). Optional: the skills do not use it.
 build/meetlint: Sources/meetlint.swift scripts/info-plist.sh

@@ -35,6 +35,12 @@ One notification usually carries several lines: the utterances of the last inter
 - `[others 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from what is playing on the Mac, that is, the other participants.
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone, that is, the user.
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received.
+- `[others 12.3-25.8 recv 26.6s voice 2] transcribed utterance`: with voices told apart (Meetlint's setting, or
+  `--voices`), which of the other participants spoke: the same number is the same person for the whole transcription.
+  Short lines may have none, or the wrong one.
+- `Voice 2 is 田中 (known voice)` or `Voice 2 is 田中 (named)`: who voice 2 is, remembered from an earlier meeting or named
+  by the user now; it holds for every line of that voice, earlier ones too. `Voice 2 has no name`: that name was wrong.
+  Use the names when you say who asked or decided something.
 - `Capturing: …`, `Microphone: …`, `Output: …`: startup messages. Nothing to do.
 - `Delivering every N seconds …`: the interval in effect. Include it in the one line you tell the user at the start.
 - `Warning: …`: the microphone could not be used, so only `others` lines will arrive. Tell the user once.

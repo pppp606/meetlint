@@ -12,8 +12,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 scripts/info-plist.sh meetlint "$VERSION" "$APP/Contents/Info.plist"
 swiftc -O -parse-as-library -target arm64-apple-macos26.0 Sources/meetlint.swift -o "$APP/Contents/MacOS/meetlint" \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$APP/Contents/Info.plist"
-swiftc -O -parse-as-library -target arm64-apple-macos26.0 Sources/meetlint-listen.swift -o "$APP/Contents/MacOS/meetlint-listen"
+swift build -c release --arch arm64 --product meetlint-listen >&2   # SwiftPM, for FluidAudio (see Package.swift)
+cp "$(swift build -c release --arch arm64 --show-bin-path)/meetlint-listen" "$APP/Contents/MacOS/meetlint-listen"
 cp -R skills "$APP/Contents/Resources/skills"
 cp scripts/statusline-settings.py "$APP/Contents/Resources/"
 cp assets/AppIcon.icns "$APP/Contents/Resources/"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"   # FluidAudio's licenses go with the binary
 echo "$APP"

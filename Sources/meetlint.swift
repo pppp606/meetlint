@@ -189,6 +189,12 @@ func runScript(_ name: String, _ arguments: [String] = [], wait: Bool) -> String
     return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
 }
 
+/// The transcriber: in Meetlint.app, Contents/MacOS/meetlint-listen (MEETLINT_LISTEN, set at launch for start.sh);
+/// otherwise the one beside start.sh.
+var transcriberPath: String {
+    ProcessInfo.processInfo.environment["MEETLINT_LISTEN"] ?? options.bin + "/meetlint-listen"
+}
+
 func transcriberRunning() -> Bool {
     let pgrep = Process()
     pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
@@ -477,7 +483,9 @@ final class Investigator {
         """
         return """
         You are helping the user during a live meeting. Lines from the meeting transcript arrive in batches:
-        `[others …]` lines are the other participants, `[me …]` lines are the user. A cheaper model has already picked
+        `[others …]` lines are the other participants, `[me …]` lines are the user. `voice 2` in an `[others …]` line tells
+        which of the other participants spoke, by voice (the same number is the same person all meeting; it can be wrong
+        for short lines, and a line without one is not known). A cheaper model has already picked
         these batches as likely to hold a question that the sources below can answer.
         The first lines of a batch may be earlier conversation, given as context: the question is usually near the end.
         \(Investigator.topicLine(topic))\(ProjectTerms.line(repos))
@@ -520,8 +528,9 @@ final class Investigator {
         You help the user during a live meeting about software. Your job is to spot what the meeting should settle while
         everyone is present, so that building it afterwards does not run into a contradiction that nobody raised.
         Lines from the transcript arrive with the conversation of the last few minutes: `[others …]` lines are the other
-        participants, `[me …]` lines are the user. A cheaper model picked them because they state a decision, a plan, or a
-        claim about how the software works.
+        participants, `[me …]` lines are the user; `voice 2` in an `[others …]` line tells which of the others spoke, by
+        voice (the same number is the same person all meeting; it can be wrong for short lines). A cheaper model picked them
+        because they state a decision, a plan, or a claim about how the software works.
         \(Investigator.topicLine(topic))\(ProjectTerms.line(repos))
 
         Repositories you may read (each is an additional working directory; your own working directory is empty):
@@ -659,8 +668,11 @@ struct Notice: Identifiable {
     var action: (label: String, url: URL)?
 }
 
-/// The app the transcriber's permissions belong to: macOS asks about the terminal Meetlint was started from.
+/// The app the transcriber's permissions belong to. Meetlint.app, however it was opened: macOS asks about the app
+/// that is responsible for the transcriber, which is Meetlint when it runs from its bundle (`open` from a terminal
+/// passes TERM_PROGRAM on, but the terminal is not responsible). Run as a bare binary, the terminal it was started from.
 let launchingApp: String = {
+    if AppBundle.contents != nil { return "Meetlint" }
     switch ProcessInfo.processInfo.environment["TERM_PROGRAM"] {
     case "Apple_Terminal"?: return "Terminal"
     case "iTerm.app"?: return "iTerm"
@@ -682,6 +694,23 @@ let systemAudioSettings = URL(string: "x-apple.systempreferences:com.apple.prefe
 enum Summarizer {
     static let minimumCharacters = 250
     static let maximumWait: TimeInterval = 60
+    /// A turn ends where someone else starts speaking, and is summarized on its own, if it has this many characters;
+    /// a shorter one (a question, a "yes") goes into the summary with what follows.
+    static let minimumTurn = 40
+
+    /// The speaker of an `utterance`: "Voice 2", "自分", "相手" ….
+    static func speaker(of utterance: String) -> String {
+        utterance.range(of: ": ").map { String(utterance[..<$0.lowerBound]) } ?? ""
+    }
+
+    /// Whether `b` speaking after `a` is someone else. "相手" (one of the others, voice not known: a short line, or a
+    /// voice's first line) may be anyone of the others, so it is someone else only after "自分".
+    static func differ(_ a: String, _ b: String) -> Bool {
+        let me = japanese ? "自分" : "Me", others = japanese ? "相手" : "Others"
+        if a == b || a.isEmpty || b.isEmpty { return false }
+        if a == me || b == me { return true }
+        return a != others && b != others
+    }
 
     enum Failure: Error { case unavailable(String) }
 
@@ -698,22 +727,38 @@ enum Summarizer {
             """
     }
 
-    // The small on-device model leaves out what a point is about ("QA中 on beta") when told to include it, but fills a
-    // field for it: the subject, carried over from the summaries before when the latest speech does not name it. It is
-    // given only their subjects: given their points, it copied them into new ones.
+    // The small on-device model leaves out what a point is about ("QA中 on beta") when only told to include it, but fills
+    // a field for it: the subject, carried over from the summaries before when the latest speech does not name it. The
+    // points are no longer led by it: they are asked to name what they are about themselves, and are asked before it,
+    // as in English (asked first, the subject went into its own field and the points left it out). It still names it
+    // in only some of them. It is given only the subjects before: given their points, it copied them into new ones.
     @Generable struct Japanese {
+        @Guide(description: "直前の発話の要点", .count(1...2))
+        var points: [JapanesePoint]
         @Guide(description: "直前の発話が、どの機能・画面・作業・不具合の話をしているか。その名前を短く。工程（QA、リリースなど）・環境名・日程・人の名前ではなく、開発や作業の対象を書く。直前の発話で名前が出ていなければ、「これまでの話の対象」の最初（いちばん新しいもの）を引き継ぐ。直前の発話が別の件に移ったら、その件の名前にする。何も手がかりがなければ空にする")
         var subject: String
-        @Guide(description: "その対象について、何が話され、何が決まり、誰が何をするか。1つ40字以内の日本語の文", .count(1...2))
-        var points: [String]
+    }
+
+    @Generable struct JapanesePoint {
+        @Guide(description: "何が話され、何が決まり、誰が何をするか。それだけ読んでも分かるように、何の機能・作業の話かを文の中に必ず書く（例:「決済Webhookのリトライは最大5回」「決済Webhookの通知は次のスプリントで対応」）。「それ」「この件」「私」は使わない。45字以内の日本語の文")
+        var text: String
+        @Guide(description: "そう話したのは誰か。直前の発話の行頭にある名前（Voice 1、相手、自分など）をそのまま書く。複数なら「、」で区切る")
+        var speakers: String
     }
 
     // English: the points first, then their subject; asked first, the subject stuck to the earlier one.
     @Generable struct English {
-        @Guide(description: "What was said, what was decided, who does what. Each one sentence of at most 15 words", .count(1...2))
-        var points: [String]
+        @Guide(description: "The key points of the latest speech", .count(1...2))
+        var points: [EnglishPoint]
         @Guide(description: "The feature, screen, task or bug these points are about, as its short name. Not a step such as QA or release, an environment, a date or a person. Only when the latest speech names no such thing (it says it or that, or talks only of QA or release) use the latest of the subjects so far. Empty if nothing tells")
         var subject: String
+    }
+
+    @Generable struct EnglishPoint {
+        @Guide(description: "What was said, what was decided, who does what. Name the feature, screen, task or bug in the sentence, so that it is clear on its own (not it, this or that). One sentence of at most 18 words")
+        var text: String
+        @Guide(description: "Who said it: the name at the start of their lines in the latest speech (Voice 1, Others, Me …), as written. Several separated by commas")
+        var speakers: String
     }
 
     /// What the model is told besides the latest speech: the meeting's topic and the latest subjects, newest first.
@@ -729,35 +774,63 @@ enum Summarizer {
         return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n\n"
     }
 
-    /// "[others 6.5-10.8 recv 12.2s] text" becomes "Others: text".
+    /// "[others 6.5-10.8 recv 12.2s] text" becomes "Others: text"; with a voice (--voices), "Voice 2: text".
     static func utterance(_ line: String) -> String? {
         guard line.hasPrefix("[me ") || line.hasPrefix("[others "), let close = line.firstIndex(of: "]") else { return nil }
         let text = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return nil }
-        let speaker = line.hasPrefix("[me ") ? (japanese ? "自分" : "Me") : (japanese ? "相手" : "Others")
+        let speaker = line.hasPrefix("[me ") ? (japanese ? "自分" : "Me") : voiceNumber(line).map { "Voice \($0)" } ?? (japanese ? "相手" : "Others")
         return "\(speaker): \(text)"
     }
 
-    /// The subject ("" if none) and the points, each led by the subject: "プラン変更機能: ベータ環境でQA中".
-    static func summarize(_ transcript: String, context: String = "") async throws -> (subject: String, points: [String]) {
+    /// Who said a point, as the model named them, kept only where the transcript has that speaker: ["Voice 1", "自分"].
+    /// Only when the transcript tells voices apart (with "相手" and "自分" alone, every point would say so); [] otherwise.
+    static func speakers(_ named: String, transcript: String) -> [String] {
+        let labels = transcript.split(separator: "\n").compactMap { line -> String? in
+            guard let colon = line.range(of: ": ") else { return nil }
+            return String(line[..<colon.lowerBound])
+        }
+        guard labels.contains(where: { $0.hasPrefix("Voice ") }) else { return [] }
+        // In the order the model named them; "Voice 1" is not found in "Voice 12".
+        let found = Array(Set(labels)).compactMap { label -> (String, String.Index)? in
+            var from = named.startIndex
+            while let range = named.range(of: label, options: .caseInsensitive, range: from..<named.endIndex) {
+                if range.upperBound == named.endIndex || !named[range.upperBound].isNumber { return (label, range.lowerBound) }
+                from = range.upperBound
+            }
+            return nil
+        }.sorted { $0.1 < $1.1 }.map(\.0)
+        return found
+    }
+
+    /// The subject ("" if none), the points, each naming what it is about: "プラン変更機能はベータ環境でQA中", and who said them
+    /// (["Voice 1", "自分"], in order; [] unless the transcript tells voices apart).
+    static func summarize(_ transcript: String, context: String = "") async throws -> (subject: String, points: [String], speakers: [String]) {
         let model = SystemLanguageModel.default
         guard case .available = model.availability else { throw Failure.unavailable("\(model.availability)") }
         let session = LanguageModelSession(model: model, instructions: instructions)
         let prompt = context + (japanese ? "直前の発話:\n" : "Latest speech:\n") + transcript
         let options = GenerationOptions(maximumResponseTokens: 300)
-        let subject: String, points: [String]
+        let subject: String, points: [(text: String, speakers: String)]
         if japanese {
             let summary = try await session.respond(to: prompt, generating: Japanese.self, options: options).content
-            (subject, points) = (summary.subject, summary.points)
+            (subject, points) = (summary.subject, summary.points.map { ($0.text, $0.speakers) })
         } else {
             let summary = try await session.respond(to: prompt, generating: English.self, options: options).content
-            (subject, points) = (summary.subject, summary.points)
+            (subject, points) = (summary.subject, summary.points.map { ($0.text, $0.speakers) })
         }
         let about = subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (about, points.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-・*• 　\t\n")) }
-            .filter { !$0.isEmpty }
-            .prefix(2)
-            .map { about.isEmpty || $0.hasPrefix(about) ? $0 : "\(about): \($0)" })
+        var kept: [(String, String)] = []
+        for point in points {
+            let text = point.text.trimmingCharacters(in: CharacterSet(charactersIn: "-・*• 　\t\n"))
+            // The same point twice (once for "Voice 2", once for "相手"): once, with both speakers.
+            if let same = kept.firstIndex(where: { $0.0 == text }) { kept[same].1 += "、" + point.speakers; continue }
+            if !text.isEmpty, kept.count < 2 { kept.append((text, point.speakers)) }
+        }
+        var who: [String] = []
+        for (_, named) in kept { for speaker in speakers(named, transcript: transcript) where !who.contains(speaker) { who.append(speaker) } }
+        // Not led by the subject ("プラン変更機能: …"): each point names it in its own words (see the guides).
+        return (about, kept.map(\.0), who)
     }
 }
 
@@ -888,6 +961,8 @@ final class Card: ObservableObject, Identifiable {
     var isPrep = false
     /// A summary as it was made, before its technical terms were corrected (Vocabulary).
     var heardSummary: [String]?
+    /// Who said what a summary sums up, as its transcript names them: "Voice 2", "自分"/"Me" (only with --voices).
+    var speakers: [String] = []
 
     init(lines: [String], time: Date = Date()) {
         self.lines = lines
@@ -933,6 +1008,31 @@ final class Store: ObservableObject {
         didSet { if choosing && options.repos.isEmpty { loadRepoServers() } }
     }
     @Published var notices: [Notice] = []
+    /// Getting the voice model ready from Settings (prepareVoiceModel): shown there. nil: nothing to show.
+    enum VoiceModel { case downloading(Double), failed(String) }
+    @Published var voiceModel: VoiceModel?
+    /// The names the user gave the voices in this meeting (by voice number): shown instead of "Voice 2".
+    @Published var voiceNames: [Int: String] = [:]
+
+    /// "田中" for voice 2 if the user named it, else "Voice 2".
+    func voiceName(_ number: Int) -> String {
+        voiceNames[number] ?? "Voice \(number)"
+    }
+
+    /// Also tells the transcriber (voice-names.json), which remembers the voice under that name for later meetings.
+    /// Who the named voices in `lines` are, for the claudes: "voice 1 is 神内さん". "" when none is named.
+    func voiceNote(for lines: [String]) -> String {
+        let numbers = Set(lines.compactMap(voiceNumber)).sorted()
+        let named = numbers.compactMap { number in voiceNames[number].map { "voice \(number) is \($0)" } }
+        return named.isEmpty ? "" : "\n\nThe user named these voices: " + named.joined(separator: ", ") + "."
+    }
+
+    func nameVoice(_ number: Int, _ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        voiceNames[number] = name.isEmpty ? nil : name
+        RememberedVoices.writeNames(voiceNames)
+        saveSession()
+    }
     @Published var choosing = true   // the window asks for repositories before anything starts
     @Published var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
     /// The pointer is over the status in the header, which then says what clicking it does.
@@ -1056,8 +1156,15 @@ final class Store: ObservableObject {
     // Summaries: what was said since the last one, read from current.log (or the replay), and where reading got to.
     private var summaryText = ""
     private var summarySince: Date?
+    /// Characters each speaker said in summaryText: the one who said most is whose turn it is.
+    private var summarySpeakers: [String: Int] = [:]
+    /// Turns that ended while a summary was being made, oldest first.
+    private var summaryQueue: [String] = []
     private var summarizing = false
     private var summariesUnavailable = false
+    /// The meetlint-listen processes getting a model ready (--install-model, --install-voice-model).
+    private var modelPreparations: [Process] = []
+    private var voicePreparation: Process?
     private var logOffset: UInt64 = 0
     private var logRemainder = ""
     private var logTimer: Timer?
@@ -1426,17 +1533,21 @@ final class Store: ObservableObject {
     func startListening() {
         status = "Starting"
         let stopping = transcriberStoppedAt.map { Date().timeIntervalSince($0) < 10 } ?? false
+        let preparing = modelPreparations.filter(\.isRunning)
         DispatchQueue.global().async {
             var error = ""
             var started = false
             var transcript: String?
+            // A model still downloading (prepareSpeechModel, prepareVoiceModel): it is a meetlint-listen too, so start.sh
+            // would refuse to start and it would be taken for the transcriber. Its notice shows how far it got.
+            for process in preparing { process.waitUntilExit() }
             // Resumed right after Stop: let the transcriber that stop.sh is ending go first, or it would be taken
             // for one that is running.
             if stopping {
                 for _ in 0..<100 where transcriberRunning() { usleep(100_000) }
             }
             if !transcriberRunning() {
-                let out = runScript("start.sh", (options.locale.map { ["--locale", $0] } ?? []) + options.transcriberArgs, wait: true)
+                let out = runScript("start.sh", (options.locale.map { ["--locale", $0] } ?? []) + (Reach.voices ? ["--voices"] : []) + options.transcriberArgs, wait: true)
                 if out.hasPrefix("Error") { error = out.trimmingCharacters(in: .whitespacesAndNewlines) } else { started = true }
                 // "Transcription started: <file>"
                 if let line = out.split(separator: "\n").first(where: { $0.hasPrefix("Transcription started: ") }) {
@@ -1547,6 +1658,9 @@ final class Store: ObservableObject {
         pendingCheck = false
         summaryText = ""
         summarySince = nil
+        summarySpeakers = [:]
+        summaryQueue = []
+        voiceNames = [:]
         cards = []
         prep = nil
         topic = ""
@@ -1635,7 +1749,7 @@ final class Store: ObservableObject {
             \(recent.isEmpty ? "(none)" : recent.joined(separator: "\n"))
 
             The lines to check (the statements are usually near the end):
-            \(reviewedLines.joined(separator: "\n"))\(Vocabulary.shared.note(for: reviewedLines.joined(separator: "\n")))
+            \(reviewedLines.joined(separator: "\n"))\(voiceNote(for: recent + reviewedLines))\(Vocabulary.shared.note(for: reviewedLines.joined(separator: "\n")))
             """)
         reviewing = true
         reviewActivity = ""
@@ -1786,7 +1900,7 @@ final class Store: ObservableObject {
     /// so that batches it passes over never flash up.
     private func investigate(_ card: Card) {
         let lines = card.lines.joined(separator: "\n")
-        enqueue(card, deeper: false, text: "New lines from the meeting transcript:\n" + lines + Vocabulary.shared.note(for: lines))
+        enqueue(card, deeper: false, text: "New lines from the meeting transcript:\n" + lines + voiceNote(for: card.lines) + Vocabulary.shared.note(for: lines))
     }
 
     /// A question the user typed under a card: about its answer, or something else to look into.
@@ -1880,9 +1994,29 @@ final class Store: ObservableObject {
             recentLines.removeAll { $0.time < Date().addingTimeInterval(-300) }
         }
         guard options.summaries, !summariesUnavailable, let utterance = Summarizer.utterance(line) else { return }
+        // Someone else speaks: what was said before is one speaker's turn, summarized on its own.
+        let speaker = Summarizer.speaker(of: utterance)
+        if summaryText.count >= Summarizer.minimumTurn, let turn = currentSpeaker(), Summarizer.differ(turn, speaker) {
+            endTurn()
+        }
         if summaryText.isEmpty { summarySince = Date() }
         summaryText += utterance + "\n"
+        summarySpeakers[speaker, default: 0] += utterance.count - speaker.count - 2
         flushSummary(force: false)
+    }
+
+    /// Whose turn it is: who said most so far, a known voice before "相手".
+    private func currentSpeaker() -> String? {
+        let others = Summarizer.japanese ? "相手" : "Others"
+        let known = summarySpeakers.filter { $0.key != others }
+        return (known.isEmpty ? summarySpeakers : known).max { $0.value < $1.value }?.key
+    }
+
+    private func endTurn() {
+        if !summaryText.isEmpty { summaryQueue.append(summaryText) }
+        summaryText = ""
+        summarySince = nil
+        summarySpeakers = [:]
     }
 
     private func flushSummary(force: Bool) {
@@ -1890,10 +2024,9 @@ final class Store: ObservableObject {
         let waited = summarySince.map { Date().timeIntervalSince($0) } ?? 0
         let enough = count >= Summarizer.minimumCharacters
             || (count >= Summarizer.minimumCharacters / 3 && (force || waited >= Summarizer.maximumWait))
-        guard enough, !summarizing else { return }
-        let text = summaryText
-        summaryText = ""
-        summarySince = nil
+        if enough { endTurn() }
+        guard !summarizing, !summaryQueue.isEmpty else { return }
+        let text = summaryQueue.removeFirst()
         summarizing = true
         let meeting = self.meeting
         // What was talked about before, so that the model can tell what the latest speech is about when it does not say.
@@ -1904,7 +2037,8 @@ final class Store: ObservableObject {
             var heard: [String]?
             var used: [String: Any]?
             var subject = ""
-            do { (subject, points) = try await Summarizer.summarize(text, context: context) }
+            var speakers: [String] = []
+            do { (subject, points, speakers) = try await Summarizer.summarize(text, context: context) }
             catch Summarizer.Failure.unavailable(let reason) { unavailable = reason }
             catch {}   // that part could not be summarized (the model's safety checks, …): go on with the next
             // A technical term it may have misheard: Haiku corrects it from the transcript (in the summary only).
@@ -1932,6 +2066,7 @@ final class Store: ObservableObject {
                         store.summarySubjects.append(subject)
                     }
                     let card = Card(summary: points)
+                    card.speakers = speakers
                     card.heardSummary = heard
                     store.cards.insert(card, at: 0)
                     store.saveSession()
@@ -1951,6 +2086,11 @@ final class Store: ObservableObject {
         let entries: [[String: Any]] = cards.reversed().filter { !$0.busy || !$0.answer.isEmpty }.map { card in
             if let summary = card.summary {
                 var entry: [String: Any] = ["type": "summary", "time": iso.string(from: card.time), "points": summary]
+                if !card.speakers.isEmpty {
+                    entry["speakers"] = card.speakers.map { speaker in
+                        speaker.hasPrefix("Voice ") ? Int(speaker.dropFirst("Voice ".count)).map(voiceName) ?? speaker : speaker
+                    }
+                }
                 if let heard = card.heardSummary { entry["pointsAsHeard"] = heard }
                 return entry
             }
@@ -1959,7 +2099,12 @@ final class Store: ObservableObject {
                 "utterances": card.lines.map { line -> [String: Any] in
                     let speaker = line.hasPrefix("[me ") ? "me" : line.hasPrefix("[others ") ? "others" : ""
                     let text = line.firstIndex(of: "]").map { line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces) } ?? line
-                    return ["speaker": speaker, "text": text, "line": line]
+                    var utterance: [String: Any] = ["speaker": speaker, "text": text, "line": line]
+                    if let voice = voiceNumber(line) {
+                        utterance["voice"] = voice
+                        if let name = voiceNames[voice] { utterance["name"] = name }
+                    }
+                    return utterance
                 },
                 "followUps": card.followUps.map { ["question": $0.question, "answer": $0.answer] },
                 "seconds": NSDecimalNumber(string: String(format: "%.1f", card.seconds)),
@@ -2000,6 +2145,7 @@ final class Store: ObservableObject {
                       "triage": (usage[.triage] ?? Usage()).json, "terms": (usage[.terms] ?? Usage()).json,
                       "total": totalUsage.json],
             "entries": entries,
+            "voices": Dictionary(uniqueKeysWithValues: voiceNames.map { (String($0.key), $0.value) }),
         ]
         return try? JSONSerialization.data(withJSONObject: session, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     }
@@ -2042,6 +2188,15 @@ final class Store: ObservableObject {
     /// Lines from the transcriber and follow.sh that are not utterances: setup problems become notices.
     private func handleStatus(_ line: String) {
         if handleModelLine(line, preparing: false) {
+        } else if line.hasPrefix("Voice "), let suffix = [" (known voice)", " (named)"].first(where: line.hasSuffix),
+                  let range = line.range(of: " is "), let number = Int(line[line.index(line.startIndex, offsetBy: 6)..<range.lowerBound]) {
+            // "Voice 2 is 田中 (known voice)": someone remembered from a meeting before; "(named)": named here.
+            voiceNames[number] = String(line[range.upperBound..<line.index(line.endIndex, offsetBy: -suffix.count)])
+            saveSession()
+        } else if line.hasPrefix("Voice "), line.hasSuffix(" has no name"),
+                  let number = Int(line.dropFirst(6).dropLast(" has no name".count)) {
+            voiceNames[number] = nil
+            saveSession()
         } else if line.hasPrefix("Warning: no Microphone permission") {
             show(Notice(id: "microphone", kind: .warning, title: "Microphone access is off",
                         message: "Only what plays on the Mac is transcribed, not your own voice. Allow \(launchingApp) under Microphone, then quit and start Meetlint again.",
@@ -2063,6 +2218,7 @@ final class Store: ObservableObject {
         }
         if line.hasPrefix("Stopped") || line.hasPrefix("Error") {
             dismiss("model")
+            if notices.first(where: { $0.id == "voiceModel" })?.progress != nil { dismiss("voiceModel") }
             status = line.hasPrefix("Stopped") ? "Stopped" : "Stopped with an error"
             listening = false
         }
@@ -2085,6 +2241,31 @@ final class Store: ObservableObject {
             show(notice)
         } else if line.hasPrefix("Installed the speech recognition model") {
             dismiss("model")
+        } else if line.hasPrefix("Downloading the voice model") || line.hasPrefix("Installed the voice model")
+                    || line.hasPrefix("Warning: cannot prepare the voice model") {
+            // The model that tells the other participants apart by voice (--voices). Got when the setting is turned
+            // on (or at launch): shown in Settings, under the setting. Got when a meeting starts: shown as a notice.
+            let percent = line.hasPrefix("Downloading the voice model: ")
+                ? Double(line.dropFirst("Downloading the voice model: ".count).prefix { $0.isNumber }).map { $0 / 100 } : nil
+            let failure = line.hasPrefix("Warning: ") ? String(line.dropFirst("Warning: ".count)) : nil
+            if preparing {
+                if let failure { voiceModel = .failed(failure) }
+                else if line.hasPrefix("Installed") { voiceModel = nil }
+                else { voiceModel = .downloading(percent ?? 0) }
+            } else if let failure {
+                dismiss("voiceModel")
+                show(Notice(id: "voiceModel", kind: .warning, title: "Not telling the other participants apart",
+                            message: "Their lines have no voice numbers in this meeting. Check the network connection; it is tried again at the next meeting. (\(failure))"))
+            } else if line.hasPrefix("Installed") {
+                dismiss("voiceModel")
+            } else if let percent, var notice = notices.first(where: { $0.id == "voiceModel" }) {
+                notice.progress = percent
+                show(notice)
+            } else if percent == nil {
+                show(Notice(id: "voiceModel", kind: .info, title: "Downloading the voice model",
+                            message: "To tell the other participants apart by voice: about 20 MB from Hugging Face, only the first time. Transcription starts when it is done.",
+                            progress: 0))
+            }
         } else if line.hasPrefix("Error: could not download the speech recognition model") {
             dismiss("model")
             let detail = line.dropFirst("Error: ".count)
@@ -2100,7 +2281,7 @@ final class Store: ObservableObject {
     /// At launch: get the speech model for the meetings' language ready, so that the first meeting starts at once.
     /// meetlint-listen prints nothing when it is there already; a download shows as a notice with its progress.
     func prepareSpeechModel() {
-        let path = options.bin + "/meetlint-listen"
+        let path = transcriberPath
         guard FileManager.default.isExecutableFile(atPath: path), !transcriberRunning() else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -2112,7 +2293,28 @@ final class Store: ObservableObject {
             if line.hasPrefix("Error") && !line.hasPrefix("Error: could not download") { return }   // shown when a meeting starts
             Store.shared.handleModelLine(line, preparing: true)
         }
-        try? process.run()
+        if (try? process.run()) != nil { modelPreparations.append(process) }
+    }
+
+    /// When telling voices apart is turned on, and at launch while it is on: get the voice model ready, so that the
+    /// first meeting with it starts at once. Nothing shows when it is there already; a download shows as a notice.
+    func prepareVoiceModel() {
+        let path = transcriberPath
+        // Not "no meetlint-listen running": at launch the speech model's check (prepareSpeechModel) is one. A meeting's
+        // transcriber does not get in the way either: it gets the voice model only when it starts with it on.
+        guard Reach.voices, !options.sample, options.replay == nil, FileManager.default.isExecutableFile(atPath: path),
+              !(voicePreparation?.isRunning ?? false) else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = ["--install-voice-model"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = out
+        readLines(out) { line in Store.shared.handleModelLine(line, preparing: true) }
+        if (try? process.run()) != nil {
+            voicePreparation = process
+            modelPreparations = modelPreparations.filter(\.isRunning) + [process]
+        }
     }
 
     func copy(_ card: Card) {
@@ -2351,7 +2553,14 @@ final class Store: ObservableObject {
             evidence: ["app/policies/purchase_policy.rb:42 退会済みなら false を返す"]),
             lines: ["[others 400.0-405.2 recv 406.0s] 退会したあとも購入履歴は見られるので、そこは今のままで大丈夫です"],
             seconds: 18, time: Date().addingTimeInterval(-60))
-        cards = [second, suggestion, first]
+        // With voices told apart (--voices): who said it, as tags; voice 2 named by the user.
+        let summary = Card(summary: ["決済Webhook: 失敗時のリトライ回数と間隔を確認したい"], time: Date().addingTimeInterval(-240))
+        summary.speakers = ["Voice 1"]
+        let named = Card(summary: ["決済Webhook: 上限を超えたら運用に通知が飛ぶようにしたい", "アラート: 次のスプリントで対応する"],
+                         time: Date().addingTimeInterval(-200))
+        named.speakers = ["Voice 2", "Voice 3", "自分"]
+        voiceNames = [2: "田中"]
+        cards = [second, suggestion, named, summary, first]
     }
 }
 
@@ -3517,7 +3726,7 @@ struct CardView: View {
 
     private func split(_ line: String) -> (String, String) {
         guard let close = line.firstIndex(of: "]") else { return ("", line) }
-        let speaker = line.hasPrefix("[me ") ? "Me" : "Others"
+        let speaker = line.hasPrefix("[me ") ? "Me" : voiceNumber(line).map(store.voiceName) ?? "Others"
         return (speaker, line[line.index(after: close)...].trimmingCharacters(in: .whitespaces))
     }
 }
@@ -3532,6 +3741,13 @@ struct SummaryRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("Summary").font(.caption).bold()
+                ForEach(card.speakers, id: \.self) { speaker in
+                    if speaker.hasPrefix("Voice "), let number = Int(speaker.dropFirst("Voice ".count)) {
+                        VoiceTag(number: number)
+                    } else if speaker == "自分" || speaker == "Me" {
+                        Tag(text: "Me")
+                    }
+                }
                 Text(card.time, style: .time).font(.caption)
                 Spacer()
                 Button {
@@ -3555,6 +3771,77 @@ struct SummaryRow: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
+    }
+}
+
+/// A small rounded label in a summary's header: who spoke.
+struct Tag: View {
+    let text: String
+    var editable = false
+    var color = Color.secondary
+
+    /// A color per voice, the same on every card: voice 1 blue, 2 green, 3 orange …, round again after eight.
+    static func color(voice number: Int) -> Color {
+        let colors: [Color] = [.blue, .green, .orange, .purple, .pink, .teal, .indigo, .brown]
+        return colors[(max(number, 1) - 1) % colors.count]
+    }
+
+    // Quiet on a white card: the text and the capsule stay neutral, and only a small dot carries the voice's color.
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(color.opacity(0.85)).frame(width: 6, height: 6)
+            Text(text).foregroundStyle(.primary.opacity(0.75))
+            if editable { Image(systemName: "pencil").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary) }
+        }
+        .font(.caption)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+    }
+}
+
+/// "Voice 2", or the name the user gave it: click to name it, for every card of the meeting.
+struct VoiceTag: View {
+    let number: Int
+    @EnvironmentObject var store: Store
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        Button {
+            draft = store.voiceNames[number] ?? ""
+            editing = true
+        } label: {
+            Tag(text: store.voiceName(number), editable: true, color: Tag.color(voice: number))
+        }
+        .buttonStyle(.plain)
+        .help("Name Voice \(number)")
+        .popover(isPresented: $editing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Who is Voice \(number)?").font(.caption).foregroundStyle(.secondary)
+                TextField("Voice \(number)", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                    .onSubmit { save() }
+                HStack {
+                    if store.voiceNames[number] != nil {
+                        Button("Clear") { draft = ""; save() }
+                    }
+                    Spacer()
+                    Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                }
+                Text("Their voice is remembered on this Mac under this name,\nto know them in later meetings (Settings).")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            .padding(12)
+        }
+    }
+
+    private func save() {
+        store.nameVoice(number, draft)
+        editing = false
     }
 }
 
@@ -4050,6 +4337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          message: "Meetlint copies them into ~/.claude/skills. (\(problem))"))
             }
             if !options.sample && options.replay == nil { Store.shared.prepareSpeechModel() }
+            Store.shared.prepareVoiceModel()
             if AppBundle.contents != nil {
                 Updates.askOnce()
                 await Updates.check()
@@ -4085,6 +4373,8 @@ struct SettingsView: View {
     @State private var statusLineOutput = ""
     @State private var checkUpdates = Updates.enabled
     @State private var gitHub = Reach.gitHub
+    @State private var voices = Reach.voices
+    @State private var remembered = RememberedVoices.load()
 
     var body: some View {
         // Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of
@@ -4105,6 +4395,55 @@ struct SettingsView: View {
                 Toggle("Let Claude read GitHub", isOn: Binding(get: { gitHub }, set: { Reach.gitHub = $0; gitHub = $0 }))
             } footer: {
                 note("Issues, pull requests, releases and CI runs of the chosen repositories' GitHub remotes, with gh as you are signed in. Only reading, and only those repositories: anything else is refused. Off, Claude cannot use gh at all. From the next meeting.")
+            }
+            Section {
+                Toggle("Tell the other participants apart by voice (experimental)", isOn: Binding(get: { voices }, set: {
+                    Reach.voices = $0
+                    voices = $0
+                    if $0 { Store.shared.prepareVoiceModel() } else { store.voiceModel = nil }   // now, rather than when the next meeting starts
+                }))
+                switch store.voiceModel {
+                case .downloading(let fraction)?:
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Downloading the voice model… \(Int(fraction * 100))%").font(.caption)
+                        ProgressView(value: fraction)
+                    }
+                case .failed(let reason)?:
+                    Label("Could not download the voice model. Check the network connection; it is tried again when a meeting starts. (\(reason))",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                case nil:
+                    EmptyView()
+                }
+            } footer: {
+                note("Their lines and the summaries then say which of them spoke (Voice 1, Voice 2), so that you and Claude can tell who said what. On this Mac; turning it on downloads a voice model of about 20 MB from Hugging Face, once. Short lines and people talking at once can be told wrong. From the next meeting.")
+            }
+            if voices || !remembered.isEmpty {
+                Section {
+                    if remembered.isEmpty {
+                        Text("None yet").foregroundStyle(.secondary)
+                    }
+                    ForEach(remembered, id: \.id) { person in
+                        HStack {
+                            Text(person.name)
+                            Spacer()
+                            if let updated = person.updated {
+                                Text(updated, style: .date).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Button {
+                                RememberedVoices.forget(person.id)
+                                remembered = RememberedVoices.load()
+                            } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless)
+                            .help("Forget \(person.name)'s voice")
+                        }
+                    }
+                } header: {
+                    Text("Remembered voices")
+                } footer: {
+                    note("The voices you name in a meeting, kept on this Mac (voices.json in Meetlint's folder) as numbers that describe how they sound, not as recordings, so that a later meeting knows them. Forgotten here, they are gone.")
+                }
             }
             if AppBundle.contents != nil {
                 Section {
@@ -4146,14 +4485,75 @@ struct SettingsView: View {
     }
 }
 
+/// The voice number in a transcript line, "[others 6.5-10.8 recv 12.2s voice 2] …": which of the other participants
+/// spoke (meetlint-listen --voices). nil when the line has none.
+func voiceNumber(_ line: String) -> Int? {
+    guard line.hasPrefix("[others "), let close = line.firstIndex(of: "]"),
+          let range = line[..<close].range(of: " voice ") else { return nil }
+    return Int(line[range.upperBound..<close])
+}
+
+
 /// What the investigating claude may read beyond the chosen folders, as the user set it in Settings. Off until turned
 /// on; off, claude has no way to reach it (ToolGuard refuses whatever is not allowed here).
+/// The voices the transcriber remembers (meetlint-listen --voices): voices.json in Meetlint's folder, read and
+/// pruned here; written by the transcriber.
+enum RememberedVoices {
+    struct Person { let id: String; let name: String; let updated: Date? }
+
+    static let directory = ProcessInfo.processInfo.environment["MEETLINT_DIR"] ?? (NSHomeDirectory() + "/.local/share/meetlint")
+    static var file: String { directory + "/voices.json" }
+
+    private static func people() -> [[String: Any]] {
+        guard let data = FileManager.default.contents(atPath: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return json["people"] as? [[String: Any]] ?? []
+    }
+
+    static func load() -> [Person] {
+        let iso = ISO8601DateFormatter()
+        return people().compactMap { person in
+            guard let id = person["id"] as? String, let name = person["name"] as? String else { return nil }
+            return Person(id: id, name: name, updated: (person["updated"] as? String).flatMap(iso.date))
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    static func forget(_ id: String) {
+        let kept = people().filter { $0["id"] as? String != id }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["version": 1, "people": kept], options: [.prettyPrinted]) else { return }
+        write(data, to: file)
+    }
+
+    /// The names given in this meeting, by voice number, for the transcriber.
+    static func writeNames(_ names: [Int: String]) {
+        let json = Dictionary(uniqueKeysWithValues: names.map { (String($0.key), $0.value) })
+        guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
+        write(data, to: directory + "/voice-names.json")
+    }
+
+    private static func write(_ data: Data, to path: String) {
+        let temporary = path + ".tmp"
+        guard FileManager.default.createFile(atPath: temporary, contents: data, attributes: [.posixPermissions: 0o600]) else { return }
+        if FileManager.default.fileExists(atPath: path) {
+            _ = try? FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: temporary))
+        } else {
+            try? FileManager.default.moveItem(atPath: temporary, toPath: path)
+        }
+    }
+}
+
 enum Reach {
     /// Issues, pull requests, releases, CI runs and code search of the repositories' GitHub remotes, through
     /// repo-gh.sh and gh as the user is signed in.
     static var gitHub: Bool {
         get { UserDefaults.standard.bool(forKey: "readGitHub") }
         set { UserDefaults.standard.set(newValue, forKey: "readGitHub") }
+    }
+
+    /// Experimental: the transcriber tells the other participants apart by voice (meetlint-listen --voices). Off by default.
+    static var voices: Bool {
+        get { UserDefaults.standard.bool(forKey: "tellVoicesApart") }
+        set { UserDefaults.standard.set(newValue, forKey: "tellVoicesApart") }
     }
 }
 

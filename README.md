@@ -34,9 +34,11 @@ look up technical questions in your repository, or collect the issues the meetin
 
 ## Requirements
 
-- macOS 26 or later on Apple silicon. Xcode (`swiftc`) to build it yourself; a release comes built. No external libraries.
-- The "System Audio Recording" and "Microphone" permissions for the terminal you launch it from
-  (System Settings → Privacy & Security → Screen & System Audio Recording, and → Microphone).
+- macOS 26 or later on Apple silicon. Xcode (Swift 6.2: `swift build` for the transcriber, `swiftc` for the window) to
+  build it yourself; a release comes built. One external library, [FluidAudio](https://github.com/FluidInference/FluidAudio)
+  (Apache-2.0), which SwiftPM fetches when building: it tells the other participants apart by voice (`--voices`).
+- The "System Audio Recording" and "Microphone" permissions for the terminal you launch it from, or for Meetlint
+  when you use Meetlint.app (System Settings → Privacy & Security → Screen & System Audio Recording, and → Microphone).
 - For Meetlint.app and the skills, [Claude Code](https://claude.com/claude-code), installed and signed in. To let the
   window's Claude read GitHub (optional, off until you turn it on), [gh](https://cli.github.com), signed in.
 - The speech recognition model for the language you transcribe. The default language is the Mac's if it is Japanese (`ja-JP`), English (`en-US`) otherwise.
@@ -55,7 +57,7 @@ build/meetlint-listen --out a.jsonl --seconds 60 --volatile
 
 | Argument | Meaning |
 |---|---|
-| `--out <file>` | Output file (JSONL), which must not exist yet. One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence` |
+| `--out <file>` | Output file (JSONL), which must not exist yet. One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence`; with `--voices`, also `voice` and `voiceName`, and a line `{"type": "voiceName", "voice", "name"}` whenever a voice gets or loses a name |
 | `--locale <id>` | Language to transcribe, as a locale identifier. Default: `ja-JP` if the Mac's language is Japanese, `en-US` otherwise |
 | `--no-mic` | Transcribe only what plays on the Mac, not the microphone |
 | `--no-echo-cancellation` | Read the microphone without voice processing (see below) |
@@ -64,6 +66,14 @@ build/meetlint-listen --out a.jsonl --seconds 60 --volatile
 | `--volatile-log` | Also record in-progress results in the output file (`"final": false`) |
 | `--save-audio <file.caf>` | Save the captured audio. The microphone goes to `<file>-mic.caf`. Neither file may exist yet. Without this, no audio is saved |
 | `--release-models` | Give back every speech model the tool has reserved, and end. macOS removes a model nobody reserves when it needs the space; the next run reserves its language again |
+| `--install-model` | Only get the speech model for the language ready (downloading it if needed), and end |
+| `--voices` | Experimental. Tell the other participants apart by voice: their lines say `voice 2` (see [Telling the other participants apart](#telling-the-other-participants-apart)). The first run downloads the voice models (about 20 MB, from Hugging Face) |
+| `--install-voice-model` | Only get the voice models of `--voices` ready (downloading them if needed), and end |
+| `--input <file>` | Transcribe an audio file (as `others`) instead of capturing, as fast as it can, and end. For trying things out, `--voices` especially |
+
+With `--voices`: `MEETLINT_VOICE_THRESHOLD` (default 0.35) is how alike a line must sound to a voice heard in the
+meeting to be that voice (higher splits more), `MEETLINT_KNOWN_VOICE_THRESHOLD` (default 0.45) the same for a voice
+remembered from an earlier meeting, and `MEETLINT_VOICE_DEBUG=1` prints each comparison to stderr.
 
 To see how a model download looks without downloading one, start the tool (or the panel) with
 `MEETLINT_FAKE_MODEL_DOWNLOAD=1`: it prints the lines of a ten-second download before starting. With `=fail`, the download fails halfway.
@@ -205,6 +215,9 @@ These lines arrive:
 - `[others 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from what is playing on the Mac
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone.
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received
+- `[others 12.3-25.8 recv 26.6s voice 2] transcribed utterance`: with `--voices`, which of the other participants spoke
+- `Voice 2 is 田中 (known voice)`, `Voice 2 is 田中 (named)`, `Voice 2 has no name`: who a voice is, remembered from an
+  earlier meeting or named in Meetlint; it holds for every line of that voice
 - `Capturing: …`, `Microphone: …`, `Output: …`, `Delivering every …`: startup messages
 - `Warning: …`: the microphone could not be used, or no sound has come from the Mac in the first 30 seconds
   (usually a missing System Audio Recording permission)
@@ -266,12 +279,33 @@ until the answer comes, takes the question back into the field, as in Claude Cod
 A card appears once claude starts looking into a batch, so batches it decides are not worth an answer never show up.
 Between the answers, **Summary** rows sum up what was just said in at most two points. They are made on this Mac with
 Apple Intelligence's on-device model, so the meeting does not leave it: every utterance (read from `current.log`, not
-only the batches triage lets through) is collected until 250 characters, or for 60 seconds once there are about 80, as
-in [mimitoki](https://github.com/pppp606/mimitoki). A request can take several seconds, which is fine for summaries.
+only the batches triage lets through) is collected until someone else speaks (once there are about 40 characters; a
+shorter question or "yes" goes with what follows), or until 250 characters, or for 60 seconds once there are about 80,
+as in [mimitoki](https://github.com/pppp606/mimitoki). A request can take several seconds, which is fine for summaries.
 Without Apple Intelligence a notice says so and the answers still appear; `--no-summary` turns them off.
-Each point starts with what it is about ("プラン変更機能: ベータ環境でQA中"): the feature or task the speech names, or,
-when it only says "it" or talks of QA or a release, the one the summaries before were about (the model is told the
-meeting's topic and their latest subjects, not their points, which it would copy).
+The model is asked to name in each point what it is about (the feature or task), and is told the meeting's topic and
+the latest subjects, not the points before, which it would copy; being small, it leaves the subject out of some points.
+With voices told apart (below), a summary shows who spoke as tags next to **Summary**.
+
+### Telling the other participants apart
+
+Settings → **Tell the other participants apart by voice** (experimental, off until you turn it on) runs the transcriber
+with `--voices`. Turning it on downloads the voice models once (about 20 MB, from Hugging Face), with the progress
+under the setting. Then the other participants' lines say who spoke, as `Voice 1`, `Voice 2`, numbered in the order
+they are heard (a voice gets its number when it is heard a second time; lines under a second, and each voice's first
+line, get none), and each summary shows them as tags, one color per voice. Everything is worked out on this Mac: the
+speaker segmentation and speaker embedding models of pyannote's speaker-diarization-community-1, converted to Core ML
+and run with FluidAudio. Short lines and people talking at once can be told wrong.
+
+- **Naming a voice.** Click a voice's tag and type who it is: the name replaces `Voice 2` on every card of the meeting,
+  goes into the meeting's JSON and the transcript, and is given to the claudes with the lines of that voice.
+  **Clear** takes it back.
+- **Remembered voices.** A voice you name is remembered: its name and its embedding (256 numbers that describe how it
+  sounds, not a recording) are kept in `~/.local/share/meetlint/voices.json`, and a later meeting recognizes the person
+  from their first line long enough to tell, and shows their name. Voices you do not name are not kept. Settings →
+  **Remembered voices** lists them, to delete. Recognition is stricter than within a meeting, as a wrong name is worse
+  than none; if a name is wrong, **Clear** it rather than renaming it, so that the other person's voice is not added to
+  theirs. These numbers are about other people: see [PRIVACY.md](PRIVACY.md).
 
 Unless started with `--no-suggest`, the window also points out what
 the meeting should settle while everyone is there, so that building it afterwards does not run into a contradiction nobody
@@ -309,14 +343,14 @@ It takes a minute or two; you can start listening meanwhile (what is heard waits
 is still given to both claudes. `--topic <text>` with `--repo` prepares before listening.
 
 The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
-`~/.local/share/meetlint/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points"}` or
-`{"type": "answer", "time", "utterances": [{"speaker", "text", "line"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
+`~/.local/share/meetlint/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points", "speakers"}` or
+`{"type": "answer", "time", "utterances": [{"speaker", "text", "line", "voice", "name"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
 (and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` (`kind`
 `carried` for a question still open from an earlier meeting) with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
 `startedAt`, `language` and `locale` (what it was spoken and answered in), `topic` (what the meeting is about, as typed before it), `prepared` (the preparation's `previous` meetings,
 what it `read`, the open questions `resolved` since and its `notes`), `repositories`, `services`, `model`,
-`suggestQuestions`, `afterMeeting` (work recorded by `/meetlint-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
+`suggestQuestions`, `voices` (the names given to voice numbers: `{"2": "田中"}`; `speakers`, `voice` and `name` are there only with voices told apart), `afterMeeting` (work recorded by `/meetlint-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
 full transcripts (`transcripts/<started>.jsonl`) the meeting was heard in, on this Mac. Stopping and listening again can
 add one; a transcriber started outside the window may hold other meetings too, so read only from `startedAt` to `savedAt`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers. Hovering the stopped status offers
@@ -464,7 +498,8 @@ Points to keep in mind:
 
 - **The meeting transcript is sent to Claude (Anthropic's API).** Speech recognition runs entirely on device, but once Claude Code reads the transcript,
   the full text of every utterance, yours and the other participants', leaves your Mac. That rules it out for some meetings. Decide for each meeting whether it is acceptable.
-  Meetlint itself sends nothing anywhere, apart from asking GitHub for the latest version (Meetlint.app, if you let it).
+  Meetlint itself sends nothing anywhere, apart from asking GitHub for the latest version (Meetlint.app, if you let it)
+  and downloading the voice models from Hugging Face once, if you turn on telling voices apart. See [PRIVACY.md](PRIVACY.md).
 - **What the window's Claude may do.** It runs with `--permission-mode dontAsk`, whatever mode your settings choose,
   and with a hook Meetlint gives it (`meetlint --guard-tool`, run before every Bash, Read, Grep and Glob call): it
   reads only inside the repositories you chose (and the saved meetings), runs only `ls` there, `repo-git.sh` (read-only
@@ -504,4 +539,6 @@ not accepted. The code is open so that you can see for yourself what Meetlint do
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The transcriber includes [FluidAudio](https://github.com/FluidInference/FluidAudio)
+(Apache-2.0, with code under Apache-2.0 and BSD-2-Clause); the voice models it downloads are under CC-BY-4.0. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which Meetlint.app also carries.

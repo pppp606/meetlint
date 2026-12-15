@@ -32,6 +32,7 @@ from today, take it and say which one you took.
               questions from those meetings "resolved" since, and "notes",
   "afterMeeting": [work recorded after it, by this skill: see 5],
   "transcripts": [paths of the full transcripts, on the Mac that saved it],
+  "voices": who the other participants' voice numbers were, when the user had voices told apart: {"2": "田中"},
   "entries": [ … oldest first … ],
   "usage": { … tokens, ignore … }
 }
@@ -40,9 +41,10 @@ from today, take it and say which one you took.
 Each entry has a `type`:
 
 - `summary`: `points`, one or two lines on what was being said at `time`. Made on the Mac by a small on-device model,
-  so read them as a rough outline, not as a record of what was decided.
+  so read them as a rough outline, not as a record of what was decided. `speakers` (when voices were told apart): who
+  said it, by name ("田中", `Me` for the user), or `Voice 3` for someone not named.
 - `answer`: a technical question from the meeting and what Claude found in the code. `utterances` are the transcript
-  lines it answered (`speaker` is `me`, the user, or `others`), `answer` the finding with `repository/path:line`
+  lines it answered (`speaker` is `me`, the user, or `others`; for others, `voice` and `name` when known), `answer` the finding with `repository/path:line`
   evidence, `followUps` questions the user typed afterwards with their answers, `error` if it failed.
 - `suggestion`: a question Claude suggested the meeting settle, because what was said conflicts with the code or the
   documents. `kind` (`conflict`, `premise`, `impact`, or `carried`: still open from an earlier meeting), `issue`, `question`, `evidence`, and `status`: `resolved` (the user
@@ -50,7 +52,8 @@ Each entry has a `type`:
 
 The entries hold only the lines that led to an answer or a suggestion. **The full transcript is in the files under
 `transcripts`** (JSONL, one utterance a line: `speaker` `me` or `others`, `text`, `receivedAt` in seconds since the
-transcriber started, `final`). A file is named after when the transcriber started (`20261210-103012.jsonl`, local time),
+transcriber started, `final`; with voices told apart, `voice` and `voiceName`, and lines
+`{"type": "voiceName", "voice": 2, "name": "田中"}` that name a voice for every line of it in that file, earlier ones too). A file is named after when the transcriber started (`20261210-103012.jsonl`, local time),
 and may hold more than this meeting, so keep only the utterances from `startedAt` to `savedAt`. Print them compactly,
 without the confidence fields, for example:
 
@@ -62,13 +65,21 @@ start, end = (dt.datetime.fromisoformat(m[k]).replace(tzinfo=None) for k in ("st
 for path in m.get("transcripts", []):
     if not os.path.exists(path): print("missing:", path); continue
     began = dt.datetime.strptime(os.path.basename(path)[:15], "%Y%m%d-%H%M%S")
-    for line in open(path, encoding="utf-8"):
-        u = json.loads(line)
-        if not u.get("final", True): continue
+    records = [json.loads(line) for line in open(path, encoding="utf-8")]
+    names = {}   # voice numbers hold for the whole file: a name given later holds for earlier lines too
+    for u in records:
+        if u.get("type") == "voiceName": names[u["voice"]] = u.get("name")
+    for u in records:
+        if u.get("type") or not u.get("final", True): continue
         t = began + dt.timedelta(seconds=u["receivedAt"])
-        if start <= t <= end: print(t.strftime("%H:%M:%S"), u["speaker"], u["text"])
+        v = u.get("voice")   # the file's last word on a voice's name wins; None: the name was wrong
+        who = u["speaker"] if v is None else (names[v] if v in names else u.get("voiceName")) or f"voice {v}"
+        if start <= t <= end: print(t.strftime("%H:%M:%S"), who, u["text"])
 PY
 ```
+
+When voices were told apart, say who asked for or decided something by name (the user is `me`): it is part of
+the context of the work. A number without a name is only "one of the others"; a name can be wrong for a short line.
 
 A long meeting is a long transcript: write it to a file in a temporary folder and read it in parts rather than all at once.
 If `transcripts` is missing or the files are not on this Mac (the JSON came from someone else), say so and work from the

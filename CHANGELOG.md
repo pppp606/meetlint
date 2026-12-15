@@ -3,7 +3,32 @@
 What changed in each version of Meetlint. The release on GitHub takes its notes from here
 (`scripts/release-notes.sh <version>`), and the site shows them at https://meetlint.ppppp303.workers.dev/releases/.
 
-## 0.1.2 — 2026-12-14
+## Unreleased
+
+### New
+- **Who said it, by voice (experimental).** Settings → *Tell the other participants apart by voice* (off until you turn
+  it on) tells the other participants apart on your Mac. Their lines and each summary say who spoke, as tags with a
+  color per person. Turning it on downloads the voice models once (about 20 MB, from Hugging Face), with the progress
+  under the setting. See [PRIVACY.md](PRIVACY.md).
+- **Name a voice, and Meetlint remembers it.** Click a tag to say who it is. The name shows on every card of the meeting
+  and is given to Claude with their lines. Their voice is kept on your Mac (as numbers that describe how it sounds, not a
+  recording), so the next meeting knows them from their first lines. Settings → *Remembered voices* lists them, to
+  delete. Voices you do not name are not kept.
+- **Names in what you take to Claude Code.** The saved meeting, the transcript and the live log carry the names, and
+  `/meetlint-recap`, `/meetlint-listen` and `/meetlint-issues` use them to say who asked for or decided something.
+
+### Changed
+- **Summaries follow the speakers.** A summary ends where someone else starts speaking, so each one sums up one
+  person's turn instead of a few minutes of conversation.
+- **Summaries no longer start with their subject** ("Plan change: …"). Each point is asked to name what it is about in
+  its own words; the small on-device model does not always do so.
+- Setup notices about permissions name Meetlint, not the terminal it was opened from.
+
+### Fixed
+- Getting the speech model ready at launch never ran in Meetlint.app; it does now, so the first meeting starts at once.
+- Starting a meeting while a model was still downloading did not start the transcription.
+- The last thing said before stopping was left out of the summaries when a summary was still being made.
+
 
 ### New
 - **Read GitHub, if you let it.** Settings → *Let Claude read GitHub* (off until you turn it on) lets the window's Claude
