@@ -2,7 +2,7 @@ SKILLS_DIR := $(HOME)/.claude/skills
 # make install STATUSLINE=no leaves ~/.claude/settings.json alone.
 STATUSLINE ?= yes
 
-.PHONY: build install uninstall app dist
+.PHONY: build install uninstall app dist test-voices
 
 build: build/meetlint-listen build/meetlint
 
@@ -18,6 +18,10 @@ build/meetlint: Sources/meetlint.swift scripts/info-plist.sh
 	scripts/info-plist.sh meetlint "$$(git describe --tags --always --dirty 2>/dev/null || echo dev)" build/meetlint-Info.plist
 	swiftc -O -parse-as-library Sources/meetlint.swift -o build/meetlint \
 	  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker build/meetlint-Info.plist
+
+# Telling voices apart, end to end, with meetings made of macOS's voices (see scripts/test-voices.sh).
+test-voices: build/meetlint-listen
+	scripts/test-voices.sh
 
 # Installs the skills as personal Claude Code skills (available from any repository); see install.sh.
 install: build

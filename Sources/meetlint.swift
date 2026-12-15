@@ -963,6 +963,8 @@ final class Card: ObservableObject, Identifiable {
     var heardSummary: [String]?
     /// Who said what a summary sums up, as its transcript names them: "Voice 2", "自分"/"Me" (only with --voices).
     var speakers: [String] = []
+    /// Which run of the transcriber in this meeting its lines are from: voice numbers start again with each run.
+    var voiceRun = Store.voiceRun
 
     init(lines: [String], time: Date = Date()) {
         self.lines = lines
@@ -1011,15 +1013,26 @@ final class Store: ObservableObject {
     /// Getting the voice model ready from Settings (prepareVoiceModel): shown there. nil: nothing to show.
     enum VoiceModel { case downloading(Double), failed(String) }
     @Published var voiceModel: VoiceModel?
-    /// The names the user gave the voices in this meeting (by voice number): shown instead of "Voice 2".
+    /// The names the user gave the voices of the transcriber running now (by voice number): shown instead of "Voice 2".
     @Published var voiceNames: [Int: String] = [:]
+    /// The same for the transcriber's earlier runs in this meeting (stopped and listened again), by run: its voice
+    /// numbers started again, so "Voice 2" of a card from then is someone else's than now.
+    @Published var earlierVoiceNames: [Int: [Int: String]] = [:]
+    /// Counts the times the transcriber may have written voices.json (a voice named, or the meeting's end).
+    @Published var rememberedVoicesChanged = 0
+    /// The run of the transcriber in this meeting that the lines come from now (Card.voiceRun).
+    nonisolated(unsafe) static var voiceRun = 0
+    private var transcriberRuns = 0
 
-    /// "田中" for voice 2 if the user named it, else "Voice 2".
-    func voiceName(_ number: Int) -> String {
-        voiceNames[number] ?? "Voice \(number)"
+    func voiceNames(run: Int) -> [Int: String] {
+        run == Store.voiceRun ? voiceNames : earlierVoiceNames[run] ?? [:]
     }
 
-    /// Also tells the transcriber (voice-names.json), which remembers the voice under that name for later meetings.
+    /// "田中" for voice 2 (of the transcriber's `run`) if the user named it, else "Voice 2".
+    func voiceName(_ number: Int, run: Int = Store.voiceRun) -> String {
+        voiceNames(run: run)[number] ?? "Voice \(number)"
+    }
+
     /// Who the named voices in `lines` are, for the claudes: "voice 1 is 神内さん". "" when none is named.
     func voiceNote(for lines: [String]) -> String {
         let numbers = Set(lines.compactMap(voiceNumber)).sorted()
@@ -1027,11 +1040,26 @@ final class Store: ObservableObject {
         return named.isEmpty ? "" : "\n\nThe user named these voices: " + named.joined(separator: ", ") + "."
     }
 
-    func nameVoice(_ number: Int, _ name: String) {
+    /// For the transcriber running now, also tells it (voice-names.json), which remembers the voice under that name for
+    /// later meetings. A voice of an earlier run is only named on its cards: the transcriber that heard it has ended.
+    func nameVoice(_ number: Int, _ name: String, run: Int = Store.voiceRun) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        voiceNames[number] = name.isEmpty ? nil : name
-        RememberedVoices.writeNames(voiceNames)
+        if run == Store.voiceRun {
+            voiceNames[number] = name.isEmpty ? nil : name
+            RememberedVoices.writeNames(voiceNames)
+        } else {
+            earlierVoiceNames[run, default: [:]][number] = name.isEmpty ? nil : name
+        }
         saveSession()
+    }
+
+    /// A transcriber started for this meeting: after the first, its voice numbers start again.
+    private func transcriberStarted() {
+        transcriberRuns += 1
+        guard transcriberRuns > 1 else { return }
+        earlierVoiceNames[Store.voiceRun] = voiceNames
+        Store.voiceRun += 1
+        voiceNames = [:]
     }
     @Published var choosing = true   // the window asks for repositories before anything starts
     @Published var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
@@ -1159,7 +1187,7 @@ final class Store: ObservableObject {
     /// Characters each speaker said in summaryText: the one who said most is whose turn it is.
     private var summarySpeakers: [String: Int] = [:]
     /// Turns that ended while a summary was being made, oldest first.
-    private var summaryQueue: [String] = []
+    private var summaryQueue: [(text: String, run: Int)] = []
     private var summarizing = false
     private var summariesUnavailable = false
     /// The meetlint-listen processes getting a model ready (--install-model, --install-voice-model).
@@ -1579,6 +1607,7 @@ final class Store: ObservableObject {
             return
         }
         startedTranscriber = started
+        if started { transcriberStarted() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: options.bin + "/follow.sh")
         process.arguments = options.followArgs
@@ -1661,6 +1690,9 @@ final class Store: ObservableObject {
         summarySpeakers = [:]
         summaryQueue = []
         voiceNames = [:]
+        earlierVoiceNames = [:]
+        transcriberRuns = 0
+        Store.voiceRun = 0
         cards = []
         prep = nil
         topic = ""
@@ -2013,7 +2045,7 @@ final class Store: ObservableObject {
     }
 
     private func endTurn() {
-        if !summaryText.isEmpty { summaryQueue.append(summaryText) }
+        if !summaryText.isEmpty { summaryQueue.append((summaryText, Store.voiceRun)) }
         summaryText = ""
         summarySince = nil
         summarySpeakers = [:]
@@ -2026,7 +2058,7 @@ final class Store: ObservableObject {
             || (count >= Summarizer.minimumCharacters / 3 && (force || waited >= Summarizer.maximumWait))
         if enough { endTurn() }
         guard !summarizing, !summaryQueue.isEmpty else { return }
-        let text = summaryQueue.removeFirst()
+        let (text, run) = summaryQueue.removeFirst()
         summarizing = true
         let meeting = self.meeting
         // What was talked about before, so that the model can tell what the latest speech is about when it does not say.
@@ -2067,6 +2099,7 @@ final class Store: ObservableObject {
                     }
                     let card = Card(summary: points)
                     card.speakers = speakers
+                    card.voiceRun = run
                     card.heardSummary = heard
                     store.cards.insert(card, at: 0)
                     store.saveSession()
@@ -2088,7 +2121,7 @@ final class Store: ObservableObject {
                 var entry: [String: Any] = ["type": "summary", "time": iso.string(from: card.time), "points": summary]
                 if !card.speakers.isEmpty {
                     entry["speakers"] = card.speakers.map { speaker in
-                        speaker.hasPrefix("Voice ") ? Int(speaker.dropFirst("Voice ".count)).map(voiceName) ?? speaker : speaker
+                        speaker.hasPrefix("Voice ") ? Int(speaker.dropFirst("Voice ".count)).map { voiceName($0, run: card.voiceRun) } ?? speaker : speaker
                     }
                 }
                 if let heard = card.heardSummary { entry["pointsAsHeard"] = heard }
@@ -2102,7 +2135,7 @@ final class Store: ObservableObject {
                     var utterance: [String: Any] = ["speaker": speaker, "text": text, "line": line]
                     if let voice = voiceNumber(line) {
                         utterance["voice"] = voice
-                        if let name = voiceNames[voice] { utterance["name"] = name }
+                        if let name = voiceNames(run: card.voiceRun)[voice] { utterance["name"] = name }
                     }
                     return utterance
                 },
@@ -2215,6 +2248,9 @@ final class Store: ObservableObject {
         } else if line.hasPrefix("Error") {
             show(Notice(id: "transcriber", kind: .error, title: "Transcription stopped with an error",
                         message: String(line.dropFirst(line.hasPrefix("Error: ") ? "Error: ".count : 0))))
+        }
+        if line.hasPrefix("Stopped") || line.hasPrefix("Error") || line.hasPrefix("Voice ") {
+            rememberedVoicesChanged += 1
         }
         if line.hasPrefix("Stopped") || line.hasPrefix("Error") {
             dismiss("model")
@@ -3726,7 +3762,7 @@ struct CardView: View {
 
     private func split(_ line: String) -> (String, String) {
         guard let close = line.firstIndex(of: "]") else { return ("", line) }
-        let speaker = line.hasPrefix("[me ") ? "Me" : voiceNumber(line).map(store.voiceName) ?? "Others"
+        let speaker = line.hasPrefix("[me ") ? "Me" : voiceNumber(line).map { store.voiceName($0, run: card.voiceRun) } ?? "Others"
         return (speaker, line[line.index(after: close)...].trimmingCharacters(in: .whitespaces))
     }
 }
@@ -3743,7 +3779,7 @@ struct SummaryRow: View {
                 Text("Summary").font(.caption).bold()
                 ForEach(card.speakers, id: \.self) { speaker in
                     if speaker.hasPrefix("Voice "), let number = Int(speaker.dropFirst("Voice ".count)) {
-                        VoiceTag(number: number)
+                        VoiceTag(number: number, run: card.voiceRun)
                     } else if speaker == "自分" || speaker == "Me" {
                         Tag(text: "Me")
                     }
@@ -3803,16 +3839,17 @@ struct Tag: View {
 /// "Voice 2", or the name the user gave it: click to name it, for every card of the meeting.
 struct VoiceTag: View {
     let number: Int
+    var run = Store.voiceRun   // the transcriber's run the number is from (Card.voiceRun)
     @EnvironmentObject var store: Store
     @State private var editing = false
     @State private var draft = ""
 
     var body: some View {
         Button {
-            draft = store.voiceNames[number] ?? ""
+            draft = store.voiceNames(run: run)[number] ?? ""
             editing = true
         } label: {
-            Tag(text: store.voiceName(number), editable: true, color: Tag.color(voice: number))
+            Tag(text: store.voiceName(number, run: run), editable: true, color: Tag.color(voice: number))
         }
         .buttonStyle(.plain)
         .help("Name Voice \(number)")
@@ -3824,13 +3861,15 @@ struct VoiceTag: View {
                     .frame(width: 180)
                     .onSubmit { save() }
                 HStack {
-                    if store.voiceNames[number] != nil {
+                    if store.voiceNames(run: run)[number] != nil {
                         Button("Clear") { draft = ""; save() }
                     }
                     Spacer()
                     Button("Save") { save() }.keyboardShortcut(.defaultAction)
                 }
-                Text("Their voice is remembered on this Mac under this name,\nto know them in later meetings (Settings).")
+                Text(run == Store.voiceRun
+                     ? "Their voice is remembered on this Mac under this name,\nto know them in later meetings (Settings)."
+                     : "From before listening again: named on these cards only,\nnot remembered.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize()
@@ -3840,7 +3879,7 @@ struct VoiceTag: View {
     }
 
     private func save() {
-        store.nameVoice(number, draft)
+        store.nameVoice(number, draft, run: run)
         editing = false
     }
 }
@@ -4473,6 +4512,9 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 460)
+        // The transcriber writes voices.json while Settings may be open: read it again when it may have changed.
+        .onAppear { remembered = RememberedVoices.load() }
+        .onChange(of: store.rememberedVoicesChanged) { remembered = RememberedVoices.load() }
         .fixedSize(horizontal: false, vertical: true)
     }
 

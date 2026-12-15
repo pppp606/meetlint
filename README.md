@@ -73,7 +73,10 @@ build/meetlint-listen --out a.jsonl --seconds 60 --volatile
 
 With `--voices`: `MEETLINT_VOICE_THRESHOLD` (default 0.35) is how alike a line must sound to a voice heard in the
 meeting to be that voice (higher splits more), `MEETLINT_KNOWN_VOICE_THRESHOLD` (default 0.45) the same for a voice
-remembered from an earlier meeting, and `MEETLINT_VOICE_DEBUG=1` prints each comparison to stderr.
+remembered from an earlier meeting, `MEETLINT_VOICE_ADAPT_THRESHOLD` (default 0.75) how alike what was heard of
+someone recognized (not named) must be to what is remembered of them for it to be added there, and
+`MEETLINT_VOICE_DEBUG=1` prints each comparison, and how long telling took, to stderr. `make test-voices` checks it all
+end to end with meetings made of macOS's voices, in a temporary folder.
 
 To see how a model download looks without downloading one, start the tool (or the panel) with
 `MEETLINT_FAKE_MODEL_DOWNLOAD=1`: it prints the lines of a ten-second download before starting. With `=fail`, the download fails halfway.
@@ -304,8 +307,9 @@ and run with FluidAudio. Short lines and people talking at once can be told wron
   sounds, not a recording) are kept in `~/.local/share/meetlint/voices.json`, and a later meeting recognizes the person
   from their first line long enough to tell, and shows their name. Voices you do not name are not kept. Settings →
   **Remembered voices** lists them, to delete. Recognition is stricter than within a meeting, as a wrong name is worse
-  than none; if a name is wrong, **Clear** it rather than renaming it, so that the other person's voice is not added to
-  theirs. These numbers are about other people: see [PRIVACY.md](PRIVACY.md).
+  than none; if a name is wrong, **Clear** it rather than renaming it. What was heard of someone recognized is added to
+  what is remembered of them only when it sounds much like it, so that a wrong recognition does not change it; a voice
+  you name is always added. After **Click to listen again**, numbers start again; cards from before keep theirs. These numbers are about other people: see [PRIVACY.md](PRIVACY.md).
 
 Unless started with `--no-suggest`, the window also points out what
 the meeting should settle while everyone is there, so that building it afterwards does not run into a contradiction nobody

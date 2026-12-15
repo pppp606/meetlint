@@ -18,7 +18,8 @@
 //   "voice 2", numbered in the order they are heard; lines under a second get none, and so does each voice's first
 //   line (a voice is numbered when it is heard again, so that one odd-sounding line does not add a participant). Runs on this Mac;
 //   voices named in Meetlint are remembered in voices.json in MEETLINT_DIR (default ~/.local/share/meetlint) and
-//   recognized in later meetings ("Voice 2 is 田中 (known voice)"; MEETLINT_KNOWN_VOICE_THRESHOLD, default 0.45);
+//   recognized in later meetings ("Voice 2 is 田中 (known voice)"; MEETLINT_KNOWN_VOICE_THRESHOLD, default 0.45; what is
+//   heard of them is added there when as alike as MEETLINT_VOICE_ADAPT_THRESHOLD, default 0.75, or when named);
 //   the first run downloads the voice model (about 20 MB, from Hugging Face). MEETLINT_VOICE_THRESHOLD (default 0.35)
 //   sets how alike two lines must sound to be the same voice: higher splits more.
 // --install-voice-model: only get the voice model of --voices ready (downloading it if it is not on this Mac), and end.
@@ -194,7 +195,14 @@ final class Voices: @unchecked Sendable {
         var name: String?
         var known = false            // remembered, and not heard in this meeting yet
         var renamed = false          // named in this meeting: its name goes to voices.json
+        var heard: [Float] = []      // the mean of what was heard of it in this meeting only
+        var heardCount = 0
+        var stored: [Float]?         // remembered: its embedding in voices.json, and that one's weight
+        var storedCount = 0
     }
+    /// How alike what was heard of a remembered voice must be to what is remembered, for it to be added there when the
+    /// user did not name it: recognized wrongly, someone else's voice would otherwise be mixed into theirs.
+    private let adaptThreshold: Float = ProcessInfo.processInfo.environment["MEETLINT_VOICE_ADAPT_THRESHOLD"].flatMap(Float.init) ?? 0.75
     private var voices: [Voice] = []
     private var given = 0
     private var peopleFile: String?
@@ -226,8 +234,9 @@ final class Voices: @unchecked Sendable {
             guard let id = person["id"] as? String, let name = person["name"] as? String,
                   let mean = (person["embedding"] as? [NSNumber])?.map({ $0.floatValue }), !mean.isEmpty else { continue }
             loaded.insert(id)
-            voices.append(Voice(mean: mean, count: min(person["count"] as? Int ?? 1, rememberedWeight), number: nil,
-                                person: id, name: name, known: true))
+            let weight = min(person["count"] as? Int ?? 1, rememberedWeight)
+            voices.append(Voice(mean: mean, count: weight, number: nil, person: id, name: name, known: true,
+                                stored: mean, storedCount: weight))
         }
         if !loaded.isEmpty { print("Voices: \(loaded.count) remembered") }
     }
@@ -387,12 +396,15 @@ final class Voices: @unchecked Sendable {
         }
         guard best >= 0, bestMargin >= 0 else {
             // A new voice only from a line long enough to trust; a short one that matches nobody stays without.
-            if seconds >= 2 { voices.append(Voice(mean: embedding, count: 1, number: nil)) }
+            if seconds >= 2 { voices.append(Voice(mean: embedding, count: 1, number: nil, heard: embedding, heardCount: 1)) }
             return nil
         }
         let n = Float(voices[best].count)
         voices[best].mean = zip(voices[best].mean, embedding).map { ($0 * n + $1) / (n + 1) }
         voices[best].count += 1
+        let h = Float(voices[best].heardCount)
+        voices[best].heard = h == 0 ? embedding : zip(voices[best].heard, embedding).map { ($0 * h + $1) / (h + 1) }
+        voices[best].heardCount += 1
         if voices[best].number == nil {
             given += 1
             voices[best].number = given
@@ -432,6 +444,8 @@ final class Voices: @unchecked Sendable {
                     voices[i].mean = zip(voices[i].mean, voices[k].mean).map { ($0 * a + $1 * b) / (a + b) }
                     voices[i].count += voices[k].count
                     voices[i].person = voices[k].person
+                    voices[i].stored = voices[k].stored
+                    voices[i].storedCount = voices[k].storedCount
                     merged.append(k)
                 } else {
                     voices[i].person = voices.first(where: { $0.number != nil && $0.name == name })?.person ?? UUID().uuidString
@@ -457,18 +471,26 @@ final class Voices: @unchecked Sendable {
         guard let peopleFile else { return }
         var people = Self.people(at: peopleFile)
         let present = Set(people.compactMap { $0["id"] as? String })
+        // Per person: what is remembered of them, plus what was heard of them in this meeting that may be added. A voice
+        // the user named counts as theirs; one only recognized, only if it sounds like what is remembered (adaptThreshold).
         var heard: [String: (name: String, renamed: Bool, mean: [Float], count: Int)] = [:]
         for voice in voices where !voice.known {
-            guard let id = voice.person, let name = voice.name else { continue }
-            if var group = heard[id] {
-                let a = Float(group.count), b = Float(voice.count)
-                group.mean = zip(group.mean, voice.mean).map { ($0 * a + $1 * b) / (a + b) }
-                group.count += voice.count
-                if voice.renamed { group.name = name; group.renamed = true }
-                heard[id] = group
-            } else {
-                heard[id] = (name, voice.renamed, voice.mean, voice.count)
+            guard let id = voice.person, let name = voice.name, voice.heardCount > 0 else { continue }
+            if let stored = voice.stored, !voice.renamed {
+                let similarity = cosine(stored, voice.heard)
+                if ProcessInfo.processInfo.environment["MEETLINT_VOICE_DEBUG"] != nil {
+                    FileHandle.standardError.write(Data(String(
+                        format: "voices: %@ heard at %.2f of what is remembered (adds at %.2f)\n", name, similarity, adaptThreshold
+                    ).utf8))
+                }
+                guard similarity >= adaptThreshold else { continue }
             }
+            var group = heard[id] ?? (name, false, voice.stored ?? [], voice.stored == nil ? 0 : voice.storedCount)
+            let a = Float(group.count), b = Float(voice.heardCount)
+            group.mean = group.mean.isEmpty ? voice.heard : zip(group.mean, voice.heard).map { ($0 * a + $1 * b) / (a + b) }
+            group.count += voice.heardCount
+            if voice.renamed { group.name = name; group.renamed = true }
+            heard[id] = group
         }
         guard !heard.isEmpty else { return }
         let iso = ISO8601DateFormatter()
@@ -569,7 +591,14 @@ final class Recognizer: @unchecked Sendable {
                 }
                 // --voices: one line per stretch of one voice. Each recognized run (a word or so) has its time, and goes
                 // to the piece its middle falls in; a run without a time stays with the one before.
+                let telling = Date()
                 let pieces = await voices.pieces(start: result.range.start.seconds, end: result.range.end.seconds)
+                if ProcessInfo.processInfo.environment["MEETLINT_VOICE_DEBUG"] != nil {
+                    FileHandle.standardError.write(Data(String(
+                        format: "voices: %.1f s of speech told in %.0f ms\n", result.range.end.seconds - result.range.start.seconds,
+                        Date().timeIntervalSince(telling) * 1000
+                    ).utf8))
+                }
                 var parts: [(start: Double, end: Double, voice: Int?, text: String)] = []
                 for run in result.text.runs {
                     let words = String(result.text[run.range].characters)
