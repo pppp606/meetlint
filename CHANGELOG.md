@@ -12,8 +12,8 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   under the setting. See [PRIVACY.md](PRIVACY.md).
 - **Name a voice, and Meetlint remembers it.** Click a tag to say who it is. The name shows on every card of the meeting
   and is given to Claude with their lines. Their voice is kept on your Mac (as numbers that describe how it sounds, not a
-  recording), so the next meeting knows them from their first lines. Settings → *Remembered voices* lists them, to
-  delete. Voices you do not name are not kept.
+  recording), so the next meeting knows them from their first lines. Settings → *Remembered voices* forgets them all.
+  Voices you do not name are not kept.
 - **Names in what you take to Claude Code.** The saved meeting, the transcript and the live log carry the names, and
   `/meetlint-recap`, `/meetlint-listen` and `/meetlint-issues` use them to say who asked for or decided something.
 

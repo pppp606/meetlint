@@ -306,7 +306,7 @@ and run with FluidAudio. Short lines and people talking at once can be told wron
 - **Remembered voices.** A voice you name is remembered: its name and its embedding (256 numbers that describe how it
   sounds, not a recording) are kept in `~/.local/share/meetlint/voices.json`, and a later meeting recognizes the person
   from their first line long enough to tell, and shows their name. Voices you do not name are not kept. Settings →
-  **Remembered voices** lists them, to delete. Recognition is stricter than within a meeting, as a wrong name is worse
+  **Remembered voices** → **Forget All** deletes them. Recognition is stricter than within a meeting, as a wrong name is worse
   than none; if a name is wrong, **Clear** it rather than renaming it. What was heard of someone recognized is added to
   what is remembered of them only when it sounds much like it, so that a wrong recognition does not change it; a voice
   you name is always added. After **Click to listen again**, numbers start again; cards from before keep theirs. These numbers are about other people: see [PRIVACY.md](PRIVACY.md).

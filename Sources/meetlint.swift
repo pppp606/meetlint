@@ -4414,6 +4414,7 @@ struct SettingsView: View {
     @State private var gitHub = Reach.gitHub
     @State private var voices = Reach.voices
     @State private var remembered = RememberedVoices.load()
+    @State private var confirmingForget = false
 
     var body: some View {
         // Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of
@@ -4460,28 +4461,25 @@ struct SettingsView: View {
             }
             if voices || !remembered.isEmpty {
                 Section {
-                    if remembered.isEmpty {
-                        Text("None yet").foregroundStyle(.secondary)
-                    }
-                    ForEach(remembered, id: \.id) { person in
-                        HStack {
-                            Text(person.name)
-                            Spacer()
-                            if let updated = person.updated {
-                                Text(updated, style: .date).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text(remembered.isEmpty ? "None yet" : remembered.count == 1 ? "1 voice" : "\(remembered.count) voices")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Forget All…", role: .destructive) { confirmingForget = true }
+                            .disabled(remembered.isEmpty)
+                            .confirmationDialog("Forget every remembered voice?", isPresented: $confirmingForget) {
+                                Button("Forget All", role: .destructive) {
+                                    RememberedVoices.forgetAll()
+                                    remembered = RememberedVoices.load()
+                                }
+                            } message: {
+                                Text("Later meetings will not know anyone until you name them again.")
                             }
-                            Button {
-                                RememberedVoices.forget(person.id)
-                                remembered = RememberedVoices.load()
-                            } label: { Image(systemName: "trash") }
-                            .buttonStyle(.borderless)
-                            .help("Forget \(person.name)'s voice")
-                        }
                     }
                 } header: {
                     Text("Remembered voices")
                 } footer: {
-                    note("The voices you name in a meeting, kept on this Mac (voices.json in Meetlint's folder) as numbers that describe how they sound, not as recordings, so that a later meeting knows them. Forgotten here, they are gone.")
+                    note("The voices you name in a meeting, kept on this Mac (voices.json in Meetlint's folder) as numbers that describe how they sound, not as recordings, so that a later meeting knows them. Forgotten, they are gone.")
                 }
             }
             if AppBundle.contents != nil {
@@ -4560,9 +4558,10 @@ enum RememberedVoices {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    static func forget(_ id: String) {
-        let kept = people().filter { $0["id"] as? String != id }
-        guard let data = try? JSONSerialization.data(withJSONObject: ["version": 1, "people": kept], options: [.prettyPrinted]) else { return }
+    /// Empties voices.json rather than removing it: a transcriber running now then sees that the voices it started
+    /// with were forgotten, and does not write them back at the end of the meeting.
+    static func forgetAll() {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["version": 1, "people": []], options: [.prettyPrinted]) else { return }
         write(data, to: file)
     }
 
