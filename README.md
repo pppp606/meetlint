@@ -57,7 +57,7 @@ build/meetlint-listen --out a.jsonl --seconds 60 --volatile
 
 | Argument | Meaning |
 |---|---|
-| `--out <file>` | Output file (JSONL), which must not exist yet. One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence`; with `--voices`, also `voice` and `voiceName`, and a line `{"type": "voiceName", "voice", "name"}` whenever a voice gets or loses a name |
+| `--out <file>` | Output file (JSONL), which must not exist yet. One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence`; with `--voices`, also `voice` and `voiceName`, a line `{"type": "voiceName", "voice", "name"}` whenever a voice gets or loses a name, and `{"type": "voiceFix", "audioStart", "audioEnd", "voice", "voiceName"}` when Meetlint gives a line to another voice |
 | `--locale <id>` | Language to transcribe, as a locale identifier. Default: `ja-JP` if the Mac's language is Japanese, `en-US` otherwise |
 | `--no-mic` | Transcribe only what plays on the Mac, not the microphone |
 | `--no-echo-cancellation` | Read the microphone without voice processing (see below) |
@@ -303,6 +303,9 @@ and run with FluidAudio. Short lines and people talking at once can be told wron
 - **Naming a voice.** Click a voice's tag and type who it is: the name replaces `Voice 2` on every card of the meeting,
   goes into the meeting's JSON and the transcript, and is given to the claudes with the lines of that voice.
   **Clear** takes it back.
+- **Giving a line to someone else.** When one line was taken for the wrong person, open what a summary sums up (the
+  speech bubble on its right) and click who said the line, on a summary or under an answer: choose who it was, or
+  **Nobody here**. The tags, the meeting's JSON (with `voiceAsHeard`) and the transcript (a `voiceFix` record) follow.
 - **Remembered voices.** A voice you name is remembered: its name and its embedding (256 numbers that describe how it
   sounds, not a recording) are kept in `~/.local/share/meetlint/voices.json`, and a later meeting recognizes the person
   from their first line long enough to tell, and shows their name. Voices you do not name are not kept. Settings →
@@ -347,14 +350,14 @@ It takes a minute or two; you can start listening meanwhile (what is heard waits
 is still given to both claudes. `--topic <text>` with `--repo` prepares before listening.
 
 The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
-`~/.local/share/meetlint/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points", "speakers"}` or
-`{"type": "answer", "time", "utterances": [{"speaker", "text", "line", "voice", "name"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
+`~/.local/share/meetlint/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points", "speakers", "utterances"}` or
+`{"type": "answer", "time", "utterances": [{"speaker", "text", "line", "voice", "name", "voiceAsHeard"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
 (and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` (`kind`
 `carried` for a question still open from an earlier meeting) with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
 `startedAt`, `language` and `locale` (what it was spoken and answered in), `topic` (what the meeting is about, as typed before it), `prepared` (the preparation's `previous` meetings,
 what it `read`, the open questions `resolved` since and its `notes`), `repositories`, `services`, `model`,
-`suggestQuestions`, `voices` (the names given to voice numbers: `{"2": "田中"}`; `speakers`, `voice` and `name` are there only with voices told apart), `afterMeeting` (work recorded by `/meetlint-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
+`suggestQuestions`, `voices` (the names given to voice numbers: `{"2": "田中"}`; `speakers`, `voice` and `name` are there only with voices told apart, `voiceAsHeard` only on a line the user gave to someone else), `afterMeeting` (work recorded by `/meetlint-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
 full transcripts (`transcripts/<started>.jsonl`) the meeting was heard in, on this Mac. Stopping and listening again can
 add one; a transcriber started outside the window may hold other meetings too, so read only from `startedAt` to `savedAt`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers. Hovering the stopped status offers

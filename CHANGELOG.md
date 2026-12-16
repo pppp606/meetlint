@@ -14,6 +14,8 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   and is given to Claude with their lines. Their voice is kept on your Mac (as numbers that describe how it sounds, not a
   recording), so the next meeting knows them from their first lines. Settings → *Remembered voices* forgets them all.
   Voices you do not name are not kept.
+- **Say who said a line.** When a line was taken for the wrong person, click who said it (under a summary, or an
+  answer) and choose who it was. The tags, the saved meeting and the transcript follow.
 - **Names in what you take to Claude Code.** The saved meeting, the transcript and the live log carry the names, and
   `/meetlint-recap`, `/meetlint-listen` and `/meetlint-issues` use them to say who asked for or decided something.
 
@@ -22,6 +24,8 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   person's turn instead of a few minutes of conversation.
 - **Summaries no longer start with their subject** ("Plan change: …"). Each point is asked to name what it is about in
   its own words; the small on-device model does not always do so.
+- A voice learns only from lines that are clearly theirs, and a line must sound more alike to join one: someone else's
+  lines no longer move a voice towards them until it takes all of theirs.
 - Setup notices about permissions name Meetlint, not the terminal it was opened from.
 
 ### Fixed

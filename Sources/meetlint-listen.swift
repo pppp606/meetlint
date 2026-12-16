@@ -216,6 +216,11 @@ final class Voices: @unchecked Sendable {
     private let rememberedWeight = 20
     /// Called when a voice gets a name (recognized as someone remembered: `known`; or named by the user) or loses it.
     var onName: ((_ number: Int, _ name: String?, _ known: Bool) -> Void)?
+    /// A line the user said is someone else's in Meetlint: `line` is its "12.3-15.6", `number` nil for nobody's.
+    var onFix: ((_ line: String, _ number: Int?, _ name: String?) -> Void)?
+    private var fixesFile: String?
+    private var fixesModified: Date?
+    private var fixed: [String: Int] = [:]
 
     /// The name voice `number` has now, if any.
     func name(of number: Int) -> String? {
@@ -232,7 +237,9 @@ final class Voices: @unchecked Sendable {
     func remember(directory: String) {
         peopleFile = directory + "/voices.json"
         namesFile = directory + "/voice-names.json"
+        fixesFile = directory + "/voice-fixes.json"
         try? FileManager.default.removeItem(atPath: directory + "/voice-names.json")   // a meeting before's
+        try? FileManager.default.removeItem(atPath: directory + "/voice-fixes.json")
         for person in Self.people(at: directory + "/voices.json") {
             guard let id = person["id"] as? String, let name = person["name"] as? String,
                   let mean = (person["embedding"] as? [NSNumber])?.map({ $0.floatValue }), !mean.isEmpty else { continue }
@@ -319,6 +326,7 @@ final class Voices: @unchecked Sendable {
     /// and each of its speakers is matched with the voices heard so far.
     func pieces(start: Double, end: Double) async -> [Piece] {
         applyNames()
+        applyFixes()
         let seconds = end - start
         let whole = [Piece(start: start, end: end, voice: nil)]
         guard seconds >= 1 else { return whole }
@@ -466,9 +474,24 @@ final class Voices: @unchecked Sendable {
         if changed { save() }
     }
 
+    /// The lines the user gave to another voice in Meetlint since the last look (voice-fixes.json: "12.3-15.6" to the
+    /// voice number, 0 for nobody's), each told once through onFix.
+    private func applyFixes() {
+        guard let fixesFile, let modified = (try? FileManager.default.attributesOfItem(atPath: fixesFile))?[.modificationDate] as? Date,
+              modified != fixesModified else { return }
+        fixesModified = modified
+        guard let data = FileManager.default.contents(atPath: fixesFile),
+              let fixes = (try? JSONSerialization.jsonObject(with: data)) as? [String: Int] else { return }
+        for (line, number) in fixes.sorted(by: { $0.key < $1.key }) where fixed[line] != number {
+            fixed[line] = number
+            onFix?(line, number > 0 ? number : nil, number > 0 ? name(of: number) : nil)
+        }
+    }
+
     /// At the end of the meeting: the last names, then what was heard of the named voices, to voices.json.
     func finish() {
         applyNames()
+        applyFixes()
         save()
     }
 
@@ -880,6 +903,17 @@ struct MeetingListen {
                         record["name"] = name ?? NSNull()
                         output.write(record: record, line: name.map { "Voice \(number) is \($0) (\(known ? "known voice" : "named"))" }
                             ?? "Voice \(number) has no name")
+                    }
+                    // A line given to another voice in Meetlint: a record of its own, for the line with that audioStart
+                    // and audioEnd (as the log rounds them), and in the log.
+                    voices.onFix = { line, number, name in
+                        let ends = line.split(separator: "-").compactMap { Double($0) }
+                        guard ends.count == 2 else { return }
+                        var record: [String: Any] = ["type": "voiceFix", "speaker": "others", "audioStart": ends[0], "audioEnd": ends[1],
+                                                     "final": true, "receivedAt": Date().timeIntervalSince(output.started)]
+                        record["voice"] = number ?? NSNull()
+                        record["voiceName"] = name ?? NSNull()
+                        output.write(record: record, line: "Line \(line) is " + (number.map { "voice \($0)" + (name.map { " (\($0))" } ?? "") } ?? "nobody's voice"))
                     }
                     voices.remember(directory: ProcessInfo.processInfo.environment["MEETLINT_DIR"]
                         ?? NSHomeDirectory() + "/.local/share/meetlint")

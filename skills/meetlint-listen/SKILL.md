@@ -61,6 +61,8 @@ come first in the next notification, so that you can follow the conversation. Th
   Short lines may have none, or the wrong one.
 - `Voice 2 is 田中 (known voice)` or `Voice 2 is 田中 (named)`: who voice 2 is, remembered from an earlier meeting or named
   by the user now; it holds for every line of that voice, earlier ones too. `Voice 2 has no name`: that name was wrong.
+- `Line 12.3-25.8 is voice 4 (田中)` or `Line 12.3-25.8 is nobody's voice`: the user said that line (by its start and
+  end) was said by someone else than its voice number says: go by this.
   Use the names when you say who asked or decided something.
 - `Capturing: …`, `Microphone: …`, `Output: …`: startup messages. Nothing to do.
 - `Delivering every N seconds …`: the interval, trigger, and triage model in effect. Include the interval in the one line you tell the user at the start.

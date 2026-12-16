@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks telling voices apart (meetlint-listen --voices) end to end, with meetings made of macOS's Japanese voices:
-#   1. two people talk; naming them remembers both in voices.json, and the names go into the transcript;
+#   1. two people talk; naming them remembers both in voices.json, and the names go into the transcript; a line given
+#      to the other voice (as in Meetlint) goes into the transcript as a voiceFix record;
 #   2. a later meeting with the same two recognizes them from the start (known voice), and adds to what is remembered;
 #   3. a meeting with two other people leaves what is remembered as it was (a wrong recognition must not add to it).
 # Synthetic voices are far more alike than people, so this checks the plumbing, not how well it tells real people apart.
@@ -62,10 +63,14 @@ pid=$!
 # Name them as soon as both have a number, as the user would in Meetlint.
 for _ in $(seq 1 240); do grep -q 'voice 2\]' "$WORK/m1.log" && break; sleep 0.25; done
 echo '{"1": "京子", "2": "源蔵"}' > "$MEETLINT_DIR/voice-names.json"
+# And give voice 1's first line to voice 2, as the user would from its menu.
+fixed=$(sed -n 's/^\[others \([0-9.]*-[0-9.]*\) .* voice 1\].*/\1/p' "$WORK/m1.log" | head -1)
+echo "{\"$fixed\": 2}" > "$MEETLINT_DIR/voice-fixes.json"
 wait $pid
 check "both voices numbered" "grep -q 'voice 1\]' '$WORK/m1.log' && grep -q 'voice 2\]' '$WORK/m1.log'"
 check "the names are printed" "grep -q '^Voice 1 is 京子 (named)' '$WORK/m1.log' && grep -q '^Voice 2 is 源蔵 (named)' '$WORK/m1.log'"
 check "the names are in the transcript" "grep -q '\"type\":\"voiceName\"' '$WORK/m1.jsonl'"
+check "the line given to voice 2 is in the log and the transcript" "grep -q '^Line $fixed is voice 2 (源蔵)' '$WORK/m1.log' && grep -q '\"type\":\"voiceFix\"' '$WORK/m1.jsonl'"
 check "both are remembered" "[ -f '$MEETLINT_DIR/voices.json' ] && people | grep -q 京子 && people | grep -q 源蔵"
 check "voices.json is for this user only" "[ \"\$(stat -f %Lp '$MEETLINT_DIR/voices.json')\" = 600 ]"
 before=$(people)

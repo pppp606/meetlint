@@ -973,8 +973,9 @@ final class Card: ObservableObject, Identifiable {
         self.suggestion = nil
     }
 
-    init(summary: [String], time: Date = Date()) {
-        self.lines = []
+    /// A summary's `lines` are what it sums up: shown under it on request, to say who said each one.
+    init(summary: [String], lines: [String] = [], time: Date = Date()) {
+        self.lines = lines
         self.time = time
         self.summary = summary
         self.suggestion = nil
@@ -1031,6 +1032,67 @@ final class Store: ObservableObject {
     /// "田中" for voice 2 (of the transcriber's `run`) if the user named it, else "Voice 2".
     func voiceName(_ number: Int, run: Int = Store.voiceRun) -> String {
         voiceNames(run: run)[number] ?? "Voice \(number)"
+    }
+
+    /// Lines the user gave to another voice (or to nobody's, 0), by run of the transcriber and then by the line's
+    /// "12.3-15.6", which tells it apart in its run.
+    @Published var voiceFixes: [Int: [String: Int]] = [:]
+    /// The voice numbers heard in each run of the transcriber: who a line can be given to.
+    @Published var voicesHeard: [Int: Set<Int>] = [:]
+
+    /// Whose voice a line of the transcript is: as the user corrected it, else as the transcriber told it.
+    func voice(of line: String, run: Int) -> Int? {
+        if let key = lineKey(line), let fixed = voiceFixes[run]?[key] { return fixed > 0 ? fixed : nil }
+        return voiceNumber(line)
+    }
+
+    /// Whether the user gave this line to another voice than the transcriber told.
+    func isFixed(_ line: String, run: Int) -> Bool {
+        voice(of: line, run: run) != voiceNumber(line)
+    }
+
+    /// Gives a line to another voice (nil: nobody's), on every card it is on, in the saved meeting and, for the
+    /// transcriber running now, in its transcript (voice-fixes.json, which it writes as voiceFix records).
+    func fixVoice(_ line: String, to number: Int?, run: Int) {
+        guard let key = lineKey(line) else { return }
+        voiceFixes[run, default: [:]][key] = number ?? 0
+        if run == Store.voiceRun { RememberedVoices.writeFixes(voiceFixes[run] ?? [:]) }
+        saveSession()
+    }
+
+    /// The voices a line of `run` can be given to, in order.
+    func voices(run: Int) -> [Int] {
+        voicesHeard[run, default: []].union(voiceNames(run: run).keys).sorted()
+    }
+
+    /// Who a summary is from, after the user's corrections to its lines: a voice whose lines all went to someone else
+    /// is replaced by who they went to.
+    func speakers(of card: Card) -> [String] {
+        guard !card.lines.isEmpty, !(voiceFixes[card.voiceRun]?.isEmpty ?? true) else { return card.speakers }
+        var result: [String] = []
+        for speaker in card.speakers {
+            guard speaker.hasPrefix("Voice "), let number = Int(speaker.dropFirst("Voice ".count)) else {
+                result.append(speaker)
+                continue
+            }
+            let theirs = card.lines.filter { voiceNumber($0) == number }
+            let now = theirs.isEmpty ? [number] : theirs.compactMap { voice(of: $0, run: card.voiceRun) }
+            for voice in now where !result.contains("Voice \(voice)") { result.append("Voice \(voice)") }
+        }
+        return result
+    }
+
+    /// A line of the transcript for the saved meeting: who said it, with the user's corrections.
+    func utteranceJSON(_ line: String, run: Int) -> [String: Any] {
+        let speaker = line.hasPrefix("[me ") ? "me" : line.hasPrefix("[others ") ? "others" : ""
+        let text = line.firstIndex(of: "]").map { line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces) } ?? line
+        var utterance: [String: Any] = ["speaker": speaker, "text": text, "line": line]
+        if let voice = voice(of: line, run: run) {
+            utterance["voice"] = voice
+            if let name = voiceNames(run: run)[voice] { utterance["name"] = name }
+        }
+        if isFixed(line, run: run) { utterance["voiceAsHeard"] = voiceNumber(line) ?? NSNull() }
+        return utterance
     }
 
     /// Who the named voices in `lines` are, for the claudes: "voice 1 is 神内さん". "" when none is named.
@@ -1187,7 +1249,9 @@ final class Store: ObservableObject {
     /// Characters each speaker said in summaryText: the one who said most is whose turn it is.
     private var summarySpeakers: [String: Int] = [:]
     /// Turns that ended while a summary was being made, oldest first.
-    private var summaryQueue: [(text: String, run: Int)] = []
+    private var summaryQueue: [(text: String, run: Int, lines: [String])] = []
+    /// The transcript lines of summaryText, as they are in current.log.
+    private var summaryLines: [String] = []
     private var summarizing = false
     private var summariesUnavailable = false
     /// The meetlint-listen processes getting a model ready (--install-model, --install-voice-model).
@@ -1689,8 +1753,11 @@ final class Store: ObservableObject {
         summarySince = nil
         summarySpeakers = [:]
         summaryQueue = []
+        summaryLines = []
         voiceNames = [:]
         earlierVoiceNames = [:]
+        voiceFixes = [:]
+        voicesHeard = [:]
         transcriberRuns = 0
         Store.voiceRun = 0
         cards = []
@@ -2021,6 +2088,7 @@ final class Store: ObservableObject {
 
     /// Every utterance goes into the next summary.
     private func heard(_ line: String) {
+        if let number = voiceNumber(line) { voicesHeard[Store.voiceRun, default: []].insert(number) }
         if line.hasPrefix("[others ") || line.hasPrefix("[me ") {
             recentLines.append((Date(), line))
             recentLines.removeAll { $0.time < Date().addingTimeInterval(-300) }
@@ -2033,6 +2101,7 @@ final class Store: ObservableObject {
         }
         if summaryText.isEmpty { summarySince = Date() }
         summaryText += utterance + "\n"
+        summaryLines.append(line)
         summarySpeakers[speaker, default: 0] += utterance.count - speaker.count - 2
         flushSummary(force: false)
     }
@@ -2045,8 +2114,9 @@ final class Store: ObservableObject {
     }
 
     private func endTurn() {
-        if !summaryText.isEmpty { summaryQueue.append((summaryText, Store.voiceRun)) }
+        if !summaryText.isEmpty { summaryQueue.append((summaryText, Store.voiceRun, summaryLines)) }
         summaryText = ""
+        summaryLines = []
         summarySince = nil
         summarySpeakers = [:]
     }
@@ -2058,7 +2128,7 @@ final class Store: ObservableObject {
             || (count >= Summarizer.minimumCharacters / 3 && (force || waited >= Summarizer.maximumWait))
         if enough { endTurn() }
         guard !summarizing, !summaryQueue.isEmpty else { return }
-        let (text, run) = summaryQueue.removeFirst()
+        let (text, run, lines) = summaryQueue.removeFirst()
         summarizing = true
         let meeting = self.meeting
         // What was talked about before, so that the model can tell what the latest speech is about when it does not say.
@@ -2097,7 +2167,7 @@ final class Store: ObservableObject {
                         store.summarySubjects.removeAll { $0 == subject }
                         store.summarySubjects.append(subject)
                     }
-                    let card = Card(summary: points)
+                    let card = Card(summary: points, lines: lines)
                     card.speakers = speakers
                     card.voiceRun = run
                     card.heardSummary = heard
@@ -2119,8 +2189,10 @@ final class Store: ObservableObject {
         let entries: [[String: Any]] = cards.reversed().filter { !$0.busy || !$0.answer.isEmpty }.map { card in
             if let summary = card.summary {
                 var entry: [String: Any] = ["type": "summary", "time": iso.string(from: card.time), "points": summary]
-                if !card.speakers.isEmpty {
-                    entry["speakers"] = card.speakers.map { speaker in
+                if !card.lines.isEmpty { entry["utterances"] = card.lines.map { utteranceJSON($0, run: card.voiceRun) } }
+                let speakers = speakers(of: card)
+                if !speakers.isEmpty {
+                    entry["speakers"] = speakers.map { speaker in
                         speaker.hasPrefix("Voice ") ? Int(speaker.dropFirst("Voice ".count)).map { voiceName($0, run: card.voiceRun) } ?? speaker : speaker
                     }
                 }
@@ -2129,16 +2201,7 @@ final class Store: ObservableObject {
             }
             var entry: [String: Any] = [
                 "time": iso.string(from: card.time),
-                "utterances": card.lines.map { line -> [String: Any] in
-                    let speaker = line.hasPrefix("[me ") ? "me" : line.hasPrefix("[others ") ? "others" : ""
-                    let text = line.firstIndex(of: "]").map { line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces) } ?? line
-                    var utterance: [String: Any] = ["speaker": speaker, "text": text, "line": line]
-                    if let voice = voiceNumber(line) {
-                        utterance["voice"] = voice
-                        if let name = voiceNames(run: card.voiceRun)[voice] { utterance["name"] = name }
-                    }
-                    return utterance
-                },
+                "utterances": card.lines.map { utteranceJSON($0, run: card.voiceRun) },
                 "followUps": card.followUps.map { ["question": $0.question, "answer": $0.answer] },
                 "seconds": NSDecimalNumber(string: String(format: "%.1f", card.seconds)),
             ]
@@ -2590,12 +2653,18 @@ final class Store: ObservableObject {
             lines: ["[others 400.0-405.2 recv 406.0s] 退会したあとも購入履歴は見られるので、そこは今のままで大丈夫です"],
             seconds: 18, time: Date().addingTimeInterval(-60))
         // With voices told apart (--voices): who said it, as tags; voice 2 named by the user.
-        let summary = Card(summary: ["決済Webhook: 失敗時のリトライ回数と間隔を確認したい"], time: Date().addingTimeInterval(-240))
+        let summary = Card(summary: ["決済Webhook: 失敗時のリトライ回数と間隔を確認したい"],
+                           lines: ["[others 200.0-204.1 recv 205.0s voice 1] 決済のWebhookって失敗したら何回リトライしてましたっけ",
+                                   "[others 204.1-206.0 recv 207.0s voice 1] 間隔も知りたいです"],
+                           time: Date().addingTimeInterval(-240))
         summary.speakers = ["Voice 1"]
         let named = Card(summary: ["決済Webhook: 上限を超えたら運用に通知が飛ぶようにしたい", "アラート: 次のスプリントで対応する"],
                          time: Date().addingTimeInterval(-200))
         named.speakers = ["Voice 2", "Voice 3", "自分"]
         voiceNames = [2: "田中"]
+        voicesHeard = [0: [1, 2, 3]]
+        summary.showAllLines = true                 // its lines open, the second given to 田中 by the user
+        voiceFixes = [0: ["204.1-206.0": 2]]
         cards = [second, suggestion, named, summary, first]
     }
 }
@@ -3706,11 +3775,7 @@ struct CardView: View {
                     .font(.caption)
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
-                let (speaker, text) = split(line)
-                Text("\(Text(speaker).bold()) \(text)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                LineRow(line: line, run: card.voiceRun)
             }
         }
     }
@@ -3760,10 +3825,67 @@ struct CardView: View {
         MarkdownView(text: text)
     }
 
-    private func split(_ line: String) -> (String, String) {
-        guard let close = line.firstIndex(of: "]") else { return ("", line) }
-        let speaker = line.hasPrefix("[me ") ? "Me" : voiceNumber(line).map { store.voiceName($0, run: card.voiceRun) } ?? "Others"
-        return (speaker, line[line.index(after: close)...].trimmingCharacters(in: .whitespaces))
+}
+
+/// A line of the transcript on a card: who said it, then what. With voices told apart, who said it is a menu, to give
+/// the line to someone else when the voice was taken for the wrong person.
+struct LineRow: View {
+    let line: String
+    let run: Int
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        let text = line.firstIndex(of: "]").map { line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces) } ?? line
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            speaker
+            Text(text)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .font(.caption)
+    }
+
+    @ViewBuilder private var speaker: some View {
+        let voices = store.voices(run: run)
+        if line.hasPrefix("[others "), !voices.isEmpty {
+            let current = store.voice(of: line, run: run)
+            Menu {
+                ForEach(voices, id: \.self) { number in
+                    Button {
+                        store.fixVoice(line, to: number, run: run)
+                    } label: {
+                        if number == current { Label(store.voiceName(number, run: run), systemImage: "checkmark") }
+                        else { Text(store.voiceName(number, run: run)) }
+                    }
+                }
+                Divider()
+                Button("Nobody here") { store.fixVoice(line, to: nil, run: run) }
+                if store.isFixed(line, run: run) {
+                    Button("As heard: " + (voiceNumber(line).map { store.voiceName($0, run: run) } ?? "nobody")) {
+                        store.fixVoice(line, to: voiceNumber(line), run: run)
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    if let current { Circle().fill(Tag.color(voice: current).opacity(0.85)).frame(width: 6, height: 6) }
+                    Text(current.map { store.voiceName($0, run: run) } ?? "Others").bold()
+                    if store.isFixed(line, run: run) { Image(systemName: "pencil").font(.system(size: 8, weight: .semibold)) }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Who said this: click to give it to someone else")
+        } else {
+            Text(line.hasPrefix("[me ") ? "Me" : voiceNumber(line).map { store.voiceName($0, run: run) } ?? "Others")
+                .bold()
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -3777,7 +3899,7 @@ struct SummaryRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("Summary").font(.caption).bold()
-                ForEach(card.speakers, id: \.self) { speaker in
+                ForEach(store.speakers(of: card), id: \.self) { speaker in
                     if speaker.hasPrefix("Voice "), let number = Int(speaker.dropFirst("Voice ".count)) {
                         VoiceTag(number: number, run: card.voiceRun)
                     } else if speaker == "自分" || speaker == "Me" {
@@ -3786,6 +3908,16 @@ struct SummaryRow: View {
                 }
                 Text(card.time, style: .time).font(.caption)
                 Spacer()
+                if !card.lines.isEmpty {
+                    Button {
+                        card.showAllLines.toggle()
+                    } label: {
+                        Image(systemName: "text.bubble").font(.system(size: 11))
+                    }
+                    .buttonStyle(.borderless)
+                    .help(card.showAllLines ? "Hide what was said" : "Show what was said, and who said each line")
+                    .accessibilityLabel("What was said")
+                }
                 Button {
                     store.cards.removeAll { $0 === card }
                     store.saveSession()
@@ -3802,6 +3934,14 @@ struct SummaryRow: View {
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+            if card.showAllLines {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in
+                        LineRow(line: line, run: card.voiceRun)
+                    }
+                }
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
@@ -4527,6 +4667,12 @@ struct SettingsView: View {
 
 /// The voice number in a transcript line, "[others 6.5-10.8 recv 12.2s voice 2] …": which of the other participants
 /// spoke (meetlint-listen --voices). nil when the line has none.
+/// "12.3-15.6" of "[others 12.3-15.6 recv 16.0s voice 2] …": where in its run of the transcriber a line was said.
+func lineKey(_ line: String) -> String? {
+    guard line.hasPrefix("[others "), let range = line.range(of: #"^\[others [0-9.]+-[0-9.]+ "#, options: .regularExpression) else { return nil }
+    return String(line[range].dropFirst("[others ".count).dropLast())
+}
+
 func voiceNumber(_ line: String) -> Int? {
     guard line.hasPrefix("[others "), let close = line.firstIndex(of: "]"),
           let range = line[..<close].range(of: " voice ") else { return nil }
@@ -4570,6 +4716,12 @@ enum RememberedVoices {
         let json = Dictionary(uniqueKeysWithValues: names.map { (String($0.key), $0.value) })
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         write(data, to: directory + "/voice-names.json")
+    }
+
+    /// The lines given to another voice in this run of the transcriber ("12.3-15.6": voice number, 0 for nobody's).
+    static func writeFixes(_ fixes: [String: Int]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: fixes) else { return }
+        write(data, to: directory + "/voice-fixes.json")
     }
 
     private static func write(_ data: Data, to path: String) {
