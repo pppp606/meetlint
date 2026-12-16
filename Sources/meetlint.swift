@@ -4025,43 +4025,44 @@ struct VoiceTag: View {
         .buttonStyle(.plain)
         .help("Name Voice \(number)")
         .popover(isPresented: $editing, arrowEdge: .bottom) {
+            // Kept short: what naming, renaming and swapping do is said once, under the setting in Settings.
+            let name = store.voiceNames(run: run)[number]
+            let recognized = run == Store.voiceRun && store.recognizedVoices.contains(number)
+            let others = store.voiceNames(run: run).filter { $0.key != number }.sorted { $0.key < $1.key }
             VStack(alignment: .leading, spacing: 8) {
-                let name = store.voiceNames(run: run)[number]
-                let recognized = run == Store.voiceRun && store.recognizedVoices.contains(number)
                 Text(recognized ? "Recognized as \(name ?? "someone"). Who is it?" : "Who is Voice \(number)?")
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Voice \(number)", text: $draft)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
+                    .frame(width: 200)
                     .onSubmit { save() }
-                let others = store.voiceNames(run: run).filter { $0.key != number }.sorted { $0.key < $1.key }
-                if name != nil, !others.isEmpty {
-                    Menu("Swap names with…") {
-                        ForEach(others, id: \.key) { other in
-                            Button("\(other.value) (Voice \(other.key))") {
-                                store.swapVoiceNames(number, other.key, run: run)
-                                editing = false
-                            }
-                        }
-                    }
-                    .fixedSize()
-                    .help("When two people were taken for each other")
-                }
-                HStack {
-                    if store.voiceNames(run: run)[number] != nil {
+                HStack(spacing: 10) {
+                    if name != nil {
                         Button("Clear") { draft = ""; save() }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                    }
+                    if name != nil, !others.isEmpty {
+                        Menu {
+                            ForEach(others, id: \.key) { other in
+                                Button("\(other.value) (Voice \(other.key))") {
+                                    store.swapVoiceNames(number, other.key, run: run)
+                                    editing = false
+                                }
+                            }
+                        } label: {
+                            Text("Swap…")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .help("Swap names with another voice, when two people were taken for each other")
                     }
                     Spacer()
                     Button("Save") { save() }.keyboardShortcut(.defaultAction)
                 }
-                Text(run != Store.voiceRun
-                     ? "From before listening again: named on these cards only,\nnot remembered."
-                     : recognized
-                     ? "Another name means it is someone else: \(name ?? "their")'s remembered\nvoice is left as it is. If two people were taken\nfor each other, swap their names instead."
-                     : "Their voice is remembered on this Mac under this name,\nto know them in later meetings (Settings).")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
+                .font(.callout)
             }
             .padding(12)
         }
@@ -4646,7 +4647,7 @@ struct SettingsView: View {
                     EmptyView()
                 }
             } footer: {
-                note("Their lines and the summaries then say which of them spoke (Voice 1, Voice 2), so that you and Claude can tell who said what. On this Mac; turning it on downloads a voice model of about 20 MB from Hugging Face, once. Short lines and people talking at once can be told wrong. From the next meeting.")
+                note("Their lines and the summaries then say which of them spoke (Voice 1, Voice 2), so that you and Claude can tell who said what. On this Mac; turning it on downloads a voice model of about 20 MB from Hugging Face, once. Short lines and people talking at once can be told wrong. From the next meeting.\n\nClick a voice's tag to say who it is: their voice is then remembered under that name, to know them in later meetings. A voice recognized as someone remembered, given another name, is someone else, and what is remembered of that person is left as it is. When two people were taken for each other, Swap… their names instead. Click who said a line to give it to someone else. Names given before listening again stay on those cards only.")
             }
             if voices || !remembered.isEmpty {
                 Section {
