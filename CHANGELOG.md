@@ -3,7 +3,7 @@
 What changed in each version of Meetlint. The release on GitHub takes its notes from here
 (`scripts/release-notes.sh <version>`), and the site shows them at https://meetlint.ppppp303.workers.dev/releases/.
 
-## Unreleased
+## 0.2.0 — 2026-12-16
 
 ### New
 - **Who said it, by voice (experimental).** Settings → *Tell the other participants apart by voice* (off until you turn
@@ -14,14 +14,13 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   and is given to Claude with their lines. Their voice is kept on your Mac (as numbers that describe how it sounds, not a
   recording), so the next meeting knows them from their first lines. Settings → *Remembered voices* forgets them all.
   Voices you do not name are not kept.
-- **Taken for the wrong person.** Naming a voice that was recognized as someone remembered now means it is someone
-  else, and leaves that person's remembered voice alone, instead of renaming them with someone else's voice mixed in.
-  *Swap names with…* on a tag swaps two people who were taken for each other.
+- **Taken for the wrong person.** Naming a voice that was recognized as someone remembered means it is someone else,
+  and leaves that person's remembered voice alone.
+  *Swap…* on a tag swaps two people who were taken for each other.
 - **Say who said a line.** When a line was taken for the wrong person, click who said it (under a summary, or an
   answer) and choose who it was. The tags, the saved meeting and the transcript follow.
 - **Names in what you take to Claude Code.** The saved meeting, the transcript and the live log carry the names, and
   `/meetlint-recap`, `/meetlint-listen` and `/meetlint-issues` use them to say who asked for or decided something.
-
 - **Appearance.** Settings → *Appearance*: light, dark, or the same as macOS (as before).
 
 ### Changed
@@ -29,8 +28,6 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   person's turn instead of a few minutes of conversation.
 - **Summaries no longer start with their subject** ("Plan change: …"). Each point is asked to name what it is about in
   its own words; the small on-device model does not always do so.
-- A voice learns only from lines that are clearly theirs, and a line must sound more alike to join one: someone else's
-  lines no longer move a voice towards them until it takes all of theirs.
 - **Settings in three parts,** *General*, *Claude* (what it may read) and *Voices*, each under a heading.
 - Setup notices about permissions name Meetlint, not the terminal it was opened from.
 
@@ -39,6 +36,7 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
 - Starting a meeting while a model was still downloading did not start the transcription.
 - The last thing said before stopping was left out of the summaries when a summary was still being made.
 
+## 0.1.2 — 2026-12-14
 
 ### New
 - **Read GitHub, if you let it.** Settings → *Let Claude read GitHub* (off until you turn it on) lets the window's Claude
