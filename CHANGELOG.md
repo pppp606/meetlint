@@ -3,6 +3,12 @@
 What changed in each version of Meetlint. The release on GitHub takes its notes from here
 (`scripts/release-notes.sh <version>`), and the site shows them at https://meetlint.ppppp303.workers.dev/releases/.
 
+## Unreleased
+
+### Changed
+- **One person heard as two voices**, named the same, has one tag and one color, and their lines are summed up
+  together instead of as turns of two people.
+
 ## 0.2.0 — 2026-12-16
 
 ### New

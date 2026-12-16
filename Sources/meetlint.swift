@@ -1065,9 +1065,26 @@ final class Store: ObservableObject {
         voicesHeard[run, default: []].union(voiceNames(run: run).keys).sorted()
     }
 
-    /// Who a summary is from, after the user's corrections to its lines: a voice whose lines all went to someone else
-    /// is replaced by who they went to.
+    /// Who a summary is from, after the user's corrections to its lines (a voice whose lines all went to someone else
+    /// is replaced by who they went to). Two voices named the same are one person, shown once.
     func speakers(of card: Card) -> [String] {
+        var seen: Set<String> = []
+        return corrected(card).filter { speaker in
+            guard speaker.hasPrefix("Voice "), let number = Int(speaker.dropFirst("Voice ".count)),
+                  let name = voiceNames(run: card.voiceRun)[number] else { return true }
+            return seen.insert(name).inserted
+        }
+    }
+
+    /// A voice's color: that of the first voice with its name, so that one person heard as two has one color.
+    func color(of number: Int, run: Int) -> Color {
+        let names = voiceNames(run: run)
+        let first = names[number].flatMap { name in names.filter { $0.value == name }.keys.min() } ?? number
+        return Tag.color(voice: first)
+    }
+
+    /// card.speakers, with the user's corrections to its lines.
+    private func corrected(_ card: Card) -> [String] {
         guard !card.lines.isEmpty, !(voiceFixes[card.voiceRun]?.isEmpty ?? true) else { return card.speakers }
         var result: [String] = []
         for speaker in card.speakers {
@@ -2124,14 +2141,16 @@ final class Store: ObservableObject {
         }
         guard options.summaries, !summariesUnavailable, let utterance = Summarizer.utterance(line) else { return }
         // Someone else speaks: what was said before is one speaker's turn, summarized on its own.
-        let speaker = Summarizer.speaker(of: utterance)
+        // Two voices named the same are one person (heard as two): not a change of speaker.
+        let label = Summarizer.speaker(of: utterance)
+        let speaker = label.hasPrefix("Voice ") ? Int(label.dropFirst("Voice ".count)).flatMap { voiceNames[$0] }.map { "Named " + $0 } ?? label : label
         if summaryText.count >= Summarizer.minimumTurn, let turn = currentSpeaker(), Summarizer.differ(turn, speaker) {
             endTurn()
         }
         if summaryText.isEmpty { summarySince = Date() }
         summaryText += utterance + "\n"
         summaryLines.append(line)
-        summarySpeakers[speaker, default: 0] += utterance.count - speaker.count - 2
+        summarySpeakers[speaker, default: 0] += utterance.count - label.count - 2
         flushSummary(force: false)
     }
 
@@ -3900,7 +3919,7 @@ struct LineRow: View {
                 }
             } label: {
                 HStack(spacing: 3) {
-                    if let current { Circle().fill(Tag.color(voice: current).opacity(0.85)).frame(width: 6, height: 6) }
+                    if let current { Circle().fill(store.color(of: current, run: run).opacity(0.85)).frame(width: 6, height: 6) }
                     Text(current.map { store.voiceName($0, run: run) } ?? "Others").bold()
                     if store.isFixed(line, run: run) { Image(systemName: "pencil").font(.system(size: 8, weight: .semibold)) }
                 }
@@ -4021,7 +4040,7 @@ struct VoiceTag: View {
             draft = store.voiceNames(run: run)[number] ?? ""
             editing = true
         } label: {
-            Tag(text: store.voiceName(number, run: run), editable: true, color: Tag.color(voice: number))
+            Tag(text: store.voiceName(number, run: run), editable: true, color: store.color(of: number, run: run))
         }
         .buttonStyle(.plain)
         .help("Name Voice \(number)")
