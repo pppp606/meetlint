@@ -31,7 +31,7 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   its own words; the small on-device model does not always do so.
 - A voice learns only from lines that are clearly theirs, and a line must sound more alike to join one: someone else's
   lines no longer move a voice towards them until it takes all of theirs.
-- **Settings in tabs:** *General*, *Claude* (what it may read) and *Voices*, instead of one long page.
+- **Settings in pages:** *General*, *Claude* (what it may read) and *Voices*, chosen at the top, instead of one long page.
 - Setup notices about permissions name Meetlint, not the terminal it was opened from.
 
 ### Fixed

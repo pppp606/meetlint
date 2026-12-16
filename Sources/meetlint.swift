@@ -4608,14 +4608,29 @@ struct SettingsView: View {
     @State private var remembered = RememberedVoices.load()
     @State private var confirmingForget = false
     @State private var appearance = Appearance.current
+    private enum SettingsTab { case general, claude, voices }
+    @State private var tab = SettingsTab.general
 
     var body: some View {
-        // Tabs, as in macOS's own settings windows: a page each for the app, what Claude may read, and voices.
-        TabView {
-            page { general }.tabItem { Label("General", systemImage: "gearshape") }
-            page { claude }.tabItem { Label("Claude", systemImage: "sparkle") }
-            page { voicesPage }.tabItem { Label("Voices", systemImage: "waveform") }
+        // A page each for the app, what Claude may read, and voices, chosen with a small segmented control: the
+        // toolbar tabs of a Settings TabView come with large icons, and cannot be made smaller.
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                Text("General").tag(SettingsTab.general)
+                Text("Claude").tag(SettingsTab.claude)
+                Text("Voices").tag(SettingsTab.voices)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .padding(.top, 12)
+            switch tab {
+            case .general: page { general }
+            case .claude: page { claude }
+            case .voices: page { voicesPage }
+            }
         }
+        .frame(width: 460)
         // The transcriber writes voices.json while Settings may be open: read it again when it may have changed.
         .onAppear { remembered = RememberedVoices.load() }
         .onChange(of: store.rememberedVoicesChanged) { remembered = RememberedVoices.load() }
