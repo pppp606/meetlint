@@ -4551,6 +4551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Appearance.current.apply()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         var problem: String?
@@ -4606,6 +4607,7 @@ struct SettingsView: View {
     @State private var voices = Reach.voices
     @State private var remembered = RememberedVoices.load()
     @State private var confirmingForget = false
+    @State private var appearance = Appearance.current
 
     var body: some View {
         // Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of
@@ -4621,6 +4623,11 @@ struct SettingsView: View {
                 note(options.languageGiven
                      ? "Set by --language or --locale when Meetlint was started."
                      : "What is transcribed, what Claude writes in, and which technical terms it corrects. A meeting under way keeps its language; the next one uses this.")
+            }
+            Section {
+                Picker("Appearance", selection: Binding(get: { appearance }, set: { Appearance.current = $0; appearance = $0 })) {
+                    ForEach(Appearance.allCases) { Text($0.label).tag($0) }
+                }
             }
             Section {
                 Toggle("Let Claude read GitHub", isOn: Binding(get: { gitHub }, set: { Reach.gitHub = $0; gitHub = $0 }))
@@ -4784,6 +4791,35 @@ enum RememberedVoices {
             _ = try? FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: temporary))
         } else {
             try? FileManager.default.moveItem(atPath: temporary, toPath: path)
+        }
+    }
+}
+
+/// Light or dark, or as macOS is set (the default): Settings → Appearance.
+enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: "Same as macOS"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    static var current: Appearance {
+        get { UserDefaults.standard.string(forKey: "appearance").flatMap(Appearance.init) ?? .system }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: "appearance")
+            newValue.apply()
+        }
+    }
+
+    func apply() {
+        switch self {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         }
     }
 }

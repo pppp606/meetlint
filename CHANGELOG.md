@@ -22,6 +22,8 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
 - **Names in what you take to Claude Code.** The saved meeting, the transcript and the live log carry the names, and
   `/meetlint-recap`, `/meetlint-listen` and `/meetlint-issues` use them to say who asked for or decided something.
 
+- **Appearance.** Settings → *Appearance*: light, dark, or the same as macOS (as before).
+
 ### Changed
 - **Summaries follow the speakers.** A summary ends where someone else starts speaking, so each one sums up one
   person's turn instead of a few minutes of conversation.
