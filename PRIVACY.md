@@ -21,7 +21,7 @@ data, no crash reports. This page says where your meeting's data goes, so that y
     numbers (the average of what it heard, not a recording, from which the speech cannot be played back) in
     `~/.local/share/meetlint/voices.json`, readable only by your user, so that a later meeting recognizes the
     person and shows their name. The names also go into that meeting's record in `panel-sessions/`. Voices you do not
-    name are kept only for that meeting, in memory. Settings → Voices → Remembered voices → Forget All deletes them all from
+    name are kept only for that meeting, in memory. Settings → Remembered voices → Forget All deletes them all from
     the file. These numbers are biometric data about other people: depending on where you and they are, you may need their
     consent before you name and keep their voice.
 - **Settings.** Kept in macOS's preferences for Meetlint.

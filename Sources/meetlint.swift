@@ -4608,41 +4608,25 @@ struct SettingsView: View {
     @State private var remembered = RememberedVoices.load()
     @State private var confirmingForget = false
     @State private var appearance = Appearance.current
-    private enum SettingsTab { case general, claude, voices }
-    @State private var tab = SettingsTab.general
 
     var body: some View {
-        // A page each for the app, what Claude may read, and voices, chosen with a small segmented control: the
-        // toolbar tabs of a Settings TabView come with large icons, and cannot be made smaller.
-        VStack(spacing: 0) {
-            Picker("", selection: $tab) {
-                Text("General").tag(SettingsTab.general)
-                Text("Claude").tag(SettingsTab.claude)
-                Text("Voices").tag(SettingsTab.voices)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .padding(.top, 12)
-            switch tab {
-            case .general: page { general }
-            case .claude: page { claude }
-            case .voices: page { voicesPage }
-            }
+        // One page, in three parts with a heading each: the app, what Claude may read, and voices.
+        page {
+            general
+            claude
+            voicesPage
         }
-        .frame(width: 460)
         // The transcriber writes voices.json while Settings may be open: read it again when it may have changed.
         .onAppear { remembered = RememberedVoices.load() }
         .onChange(of: store.rememberedVoicesChanged) { remembered = RememberedVoices.load() }
     }
 
     /// Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of running
-    /// out of the window.
+    /// out of the window. As tall as it needs up to 680 points, which it scrolls past.
     private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         Form { content() }
             .formStyle(.grouped)
-            .frame(width: 460)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 460, height: 680)
     }
 
     @ViewBuilder private var general: some View {
@@ -4652,6 +4636,8 @@ struct SettingsView: View {
                 ForEach(MeetingLanguage.allCases) { Text($0.label).tag($0.rawValue) }
             }
             .disabled(options.languageGiven)
+        } header: {
+            category("General", first: true)
         } footer: {
             note(options.languageGiven
                  ? "Set by --language or --locale when Meetlint was started."
@@ -4692,6 +4678,8 @@ struct SettingsView: View {
     @ViewBuilder private var claude: some View {
         Section {
             Toggle("Let Claude read GitHub", isOn: Binding(get: { gitHub }, set: { Reach.gitHub = $0; gitHub = $0 }))
+        } header: {
+            category("Claude")
         } footer: {
             note("Issues, pull requests, releases and CI runs of the chosen repositories' GitHub remotes, with gh as you are signed in. Only reading, and only those repositories: anything else is refused. Off, Claude cannot use gh at all. From the next meeting.")
         }
@@ -4718,6 +4706,8 @@ struct SettingsView: View {
             case nil:
                 EmptyView()
             }
+        } header: {
+            category("Voices")
         } footer: {
             note("Their lines and the summaries then say which of them spoke (Voice 1, Voice 2). On this Mac; turning it on downloads a voice model of about 20 MB from Hugging Face, once. Short lines and people talking at once can be told wrong. From the next meeting.")
         }
@@ -4756,6 +4746,14 @@ struct SettingsView: View {
         } footer: {
             note("The voices you name, kept on this Mac (voices.json in Meetlint's folder) as numbers that describe how they sound, not as recordings, so that a later meeting knows them. Forgotten, they are gone.")
         }
+    }
+
+    /// The heading of one of the page's parts, set apart from the part before by some space.
+    private func category(_ title: String, first: Bool = false) -> some View {
+        Text(title)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.top, first ? 0 : 18)
     }
 
     private func hint(_ symbol: String, _ text: String) -> some View {

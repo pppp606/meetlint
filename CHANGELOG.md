@@ -6,13 +6,13 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
 ## Unreleased
 
 ### New
-- **Who said it, by voice (experimental).** Settings → *Voices* (off until you turn
+- **Who said it, by voice (experimental).** Settings → *Tell the other participants apart by voice* (off until you turn
   it on) tells the other participants apart on your Mac. Their lines and each summary say who spoke, as tags with a
   color per person. Turning it on downloads the voice models once (about 20 MB, from Hugging Face), with the progress
   under the setting. See [PRIVACY.md](PRIVACY.md).
 - **Name a voice, and Meetlint remembers it.** Click a tag to say who it is. The name shows on every card of the meeting
   and is given to Claude with their lines. Their voice is kept on your Mac (as numbers that describe how it sounds, not a
-  recording), so the next meeting knows them from their first lines. Settings → *Voices* forgets them all.
+  recording), so the next meeting knows them from their first lines. Settings → *Remembered voices* forgets them all.
   Voices you do not name are not kept.
 - **Taken for the wrong person.** Naming a voice that was recognized as someone remembered now means it is someone
   else, and leaves that person's remembered voice alone, instead of renaming them with someone else's voice mixed in.
@@ -22,7 +22,7 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
 - **Names in what you take to Claude Code.** The saved meeting, the transcript and the live log carry the names, and
   `/meetlint-recap`, `/meetlint-listen` and `/meetlint-issues` use them to say who asked for or decided something.
 
-- **Appearance.** Settings → *General* → *Appearance*: light, dark, or the same as macOS (as before).
+- **Appearance.** Settings → *Appearance*: light, dark, or the same as macOS (as before).
 
 ### Changed
 - **Summaries follow the speakers.** A summary ends where someone else starts speaking, so each one sums up one
@@ -31,7 +31,7 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   its own words; the small on-device model does not always do so.
 - A voice learns only from lines that are clearly theirs, and a line must sound more alike to join one: someone else's
   lines no longer move a voice towards them until it takes all of theirs.
-- **Settings in pages:** *General*, *Claude* (what it may read) and *Voices*, chosen at the top, instead of one long page.
+- **Settings in three parts,** *General*, *Claude* (what it may read) and *Voices*, each under a heading.
 - Setup notices about permissions name Meetlint, not the terminal it was opened from.
 
 ### Fixed
