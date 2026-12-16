@@ -2692,8 +2692,9 @@ final class Store: ObservableObject {
         let named = Card(summary: ["決済Webhook: 上限を超えたら運用に通知が飛ぶようにしたい", "アラート: 次のスプリントで対応する"],
                          time: Date().addingTimeInterval(-200))
         named.speakers = ["Voice 2", "Voice 3", "自分"]
-        voiceNames = [2: "田中"]
+        voiceNames = [2: "田中", 3: "佐藤"]
         voicesHeard = [0: [1, 2, 3]]
+        recognizedVoices = [2]                      // 田中, as if recognized from an earlier meeting
         summary.showAllLines = true                 // its lines open, the second given to 田中 by the user
         voiceFixes = [0: ["204.1-206.0": 2]]
         cards = [second, suggestion, named, summary, first]
