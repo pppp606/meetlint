@@ -1104,16 +1104,41 @@ final class Store: ObservableObject {
 
     /// For the transcriber running now, also tells it (voice-names.json), which remembers the voice under that name for
     /// later meetings. A voice of an earlier run is only named on its cards: the transcriber that heard it has ended.
+    ///
+    /// A voice recognized as someone remembered, named otherwise, was someone else: the transcriber leaves that person's
+    /// remembered voice alone. To correct who two voices are without that, swapVoiceNames.
     func nameVoice(_ number: Int, _ name: String, run: Int = Store.voiceRun) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if run == Store.voiceRun {
             voiceNames[number] = name.isEmpty ? nil : name
-            RememberedVoices.writeNames(voiceNames)
+            swappedVoices.remove(number)
+            recognizedVoices.remove(number)
+            RememberedVoices.writeNames(voiceNames, renamed: swappedVoices)
         } else {
             earlierVoiceNames[run, default: [:]][number] = name.isEmpty ? nil : name
         }
         saveSession()
     }
+
+    /// Swaps the names of two voices: they were taken for each other. Each keeps its voice, and for the transcriber
+    /// running now, what is remembered of them takes the other's name: the names were the wrong way round there too.
+    func swapVoiceNames(_ a: Int, _ b: Int, run: Int = Store.voiceRun) {
+        var names = voiceNames(run: run)
+        (names[a], names[b]) = (names[b], names[a])
+        if run == Store.voiceRun {
+            voiceNames = names
+            swappedVoices.formUnion([a, b])
+            RememberedVoices.writeNames(voiceNames, renamed: swappedVoices)
+        } else {
+            earlierVoiceNames[run] = names
+        }
+        saveSession()
+    }
+
+    /// The voices of the transcriber running now that it recognized as someone remembered.
+    @Published var recognizedVoices: Set<Int> = []
+    /// The voices of the transcriber running now whose names were swapped (voice-names.json's "renamed").
+    private var swappedVoices: Set<Int> = []
 
     /// A transcriber started for this meeting: after the first, its voice numbers start again.
     private func transcriberStarted() {
@@ -1122,6 +1147,8 @@ final class Store: ObservableObject {
         earlierVoiceNames[Store.voiceRun] = voiceNames
         Store.voiceRun += 1
         voiceNames = [:]
+        recognizedVoices = []
+        swappedVoices = []
     }
     @Published var choosing = true   // the window asks for repositories before anything starts
     @Published var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
@@ -1758,6 +1785,8 @@ final class Store: ObservableObject {
         earlierVoiceNames = [:]
         voiceFixes = [:]
         voicesHeard = [:]
+        recognizedVoices = []
+        swappedVoices = []
         transcriberRuns = 0
         Store.voiceRun = 0
         cards = []
@@ -2288,10 +2317,12 @@ final class Store: ObservableObject {
                   let range = line.range(of: " is "), let number = Int(line[line.index(line.startIndex, offsetBy: 6)..<range.lowerBound]) {
             // "Voice 2 is 田中 (known voice)": someone remembered from a meeting before; "(named)": named here.
             voiceNames[number] = String(line[range.upperBound..<line.index(line.endIndex, offsetBy: -suffix.count)])
+            if suffix == " (known voice)" { recognizedVoices.insert(number) }
             saveSession()
         } else if line.hasPrefix("Voice "), line.hasSuffix(" has no name"),
                   let number = Int(line.dropFirst(6).dropLast(" has no name".count)) {
             voiceNames[number] = nil
+            recognizedVoices.remove(number)
             saveSession()
         } else if line.hasPrefix("Warning: no Microphone permission") {
             show(Notice(id: "microphone", kind: .warning, title: "Microphone access is off",
@@ -3995,11 +4026,27 @@ struct VoiceTag: View {
         .help("Name Voice \(number)")
         .popover(isPresented: $editing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Who is Voice \(number)?").font(.caption).foregroundStyle(.secondary)
+                let name = store.voiceNames(run: run)[number]
+                let recognized = run == Store.voiceRun && store.recognizedVoices.contains(number)
+                Text(recognized ? "Recognized as \(name ?? "someone"). Who is it?" : "Who is Voice \(number)?")
+                    .font(.caption).foregroundStyle(.secondary)
                 TextField("Voice \(number)", text: $draft)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 180)
+                    .frame(width: 220)
                     .onSubmit { save() }
+                let others = store.voiceNames(run: run).filter { $0.key != number }.sorted { $0.key < $1.key }
+                if name != nil, !others.isEmpty {
+                    Menu("Swap names with…") {
+                        ForEach(others, id: \.key) { other in
+                            Button("\(other.value) (Voice \(other.key))") {
+                                store.swapVoiceNames(number, other.key, run: run)
+                                editing = false
+                            }
+                        }
+                    }
+                    .fixedSize()
+                    .help("When two people were taken for each other")
+                }
                 HStack {
                     if store.voiceNames(run: run)[number] != nil {
                         Button("Clear") { draft = ""; save() }
@@ -4007,9 +4054,11 @@ struct VoiceTag: View {
                     Spacer()
                     Button("Save") { save() }.keyboardShortcut(.defaultAction)
                 }
-                Text(run == Store.voiceRun
-                     ? "Their voice is remembered on this Mac under this name,\nto know them in later meetings (Settings)."
-                     : "From before listening again: named on these cards only,\nnot remembered.")
+                Text(run != Store.voiceRun
+                     ? "From before listening again: named on these cards only,\nnot remembered."
+                     : recognized
+                     ? "Another name means it is someone else: \(name ?? "their")'s remembered\nvoice is left as it is. If two people were taken\nfor each other, swap their names instead."
+                     : "Their voice is remembered on this Mac under this name,\nto know them in later meetings (Settings).")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize()
@@ -4712,8 +4761,10 @@ enum RememberedVoices {
     }
 
     /// The names given in this meeting, by voice number, for the transcriber.
-    static func writeNames(_ names: [Int: String]) {
-        let json = Dictionary(uniqueKeysWithValues: names.map { (String($0.key), $0.value) })
+    /// `renamed`: voices whose names were swapped, which keep who they are remembered as (see Store.swapVoiceNames).
+    static func writeNames(_ names: [Int: String], renamed: Set<Int> = []) {
+        var json: [String: Any] = Dictionary(uniqueKeysWithValues: names.map { (String($0.key), $0.value) })
+        if !renamed.isEmpty { json["renamed"] = renamed.sorted() }
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         write(data, to: directory + "/voice-names.json")
     }

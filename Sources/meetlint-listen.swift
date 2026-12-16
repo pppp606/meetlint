@@ -433,12 +433,18 @@ final class Voices: @unchecked Sendable {
 
     /// The names Meetlint wrote to voice-names.json since the last look: a voice named is remembered (as someone
     /// remembered already, if it is their name), renamed, or forgotten for this meeting when its name is cleared.
+    ///
+    /// A voice taken for someone remembered, given another name, was someone else: it leaves them (nothing heard of it
+    /// goes to them) and becomes who it was named, as any voice named. Only the voices in "renamed" (the user swapped
+    /// two names, which were the wrong way round where they are remembered) keep who they are and take the new name.
     private func applyNames() {
         guard let namesFile, let modified = (try? FileManager.default.attributesOfItem(atPath: namesFile))?[.modificationDate] as? Date,
               modified != namesModified else { return }
         namesModified = modified
         guard let data = FileManager.default.contents(atPath: namesFile),
-              let names = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else { return }
+              let file = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        let names = file.compactMapValues { $0 as? String }
+        let renamed = Set((file["renamed"] as? [Int]) ?? [])
         var changed = false
         var merged: [Int] = []
         for i in voices.indices {
@@ -446,6 +452,21 @@ final class Voices: @unchecked Sendable {
             let name = names[String(number)]?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
             guard name != voices[i].name else { continue }
             changed = true
+            if voices[i].stored != nil, !renamed.contains(number) {
+                // Taken for someone remembered, and not them: what was heard of it is all that is kept, and they can
+                // still be recognized in another voice.
+                if let stored = voices[i].stored, let person = voices[i].person, let was = voices[i].name {
+                    voices.append(Voice(mean: stored, count: voices[i].storedCount, number: nil, person: person, name: was,
+                                        known: true, stored: stored, storedCount: voices[i].storedCount))
+                }
+                voices[i].person = nil
+                voices[i].stored = nil
+                voices[i].storedCount = 0
+                if voices[i].heardCount > 0 {
+                    voices[i].mean = voices[i].heard
+                    voices[i].count = voices[i].heardCount
+                }
+            }
             guard let name else {
                 voices[i].person = nil     // not who it was taken for: nothing of this meeting goes to them
                 voices[i].name = nil

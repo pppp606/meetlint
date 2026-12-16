@@ -14,6 +14,9 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
   and is given to Claude with their lines. Their voice is kept on your Mac (as numbers that describe how it sounds, not a
   recording), so the next meeting knows them from their first lines. Settings → *Remembered voices* forgets them all.
   Voices you do not name are not kept.
+- **Taken for the wrong person.** Naming a voice that was recognized as someone remembered now means it is someone
+  else, and leaves that person's remembered voice alone, instead of renaming them with someone else's voice mixed in.
+  *Swap names with…* on a tag swaps two people who were taken for each other.
 - **Say who said a line.** When a line was taken for the wrong person, click who said it (under a summary, or an
   answer) and choose who it was. The tags, the saved meeting and the transcript follow.
 - **Names in what you take to Claude Code.** The saved meeting, the transcript and the live log carry the names, and

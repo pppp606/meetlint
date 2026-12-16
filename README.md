@@ -303,6 +303,10 @@ and run with FluidAudio. Short lines and people talking at once can be told wron
 - **Naming a voice.** Click a voice's tag and type who it is: the name replaces `Voice 2` on every card of the meeting,
   goes into the meeting's JSON and the transcript, and is given to the claudes with the lines of that voice.
   **Clear** takes it back.
+- **When a voice was taken for the wrong person.** If Meetlint recognized someone remembered and it is someone else,
+  type who it is: that is someone else, and the remembered person's voice is left as it is (a new name is not a
+  rename of them). If two people were taken for each other (their remembered names are the wrong way round), use
+  **Swap names with…** on one of the two tags: each voice keeps what is remembered of it, under the other's name.
 - **Giving a line to someone else.** When one line was taken for the wrong person, open what a summary sums up (the
   speech bubble on its right) and click who said the line, on a summary or under an answer: choose who it was, or
   **Nobody here**. The tags, the meeting's JSON (with `voiceAsHeard`) and the transcript (a `voiceFix` record) follow.
