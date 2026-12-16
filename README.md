@@ -71,8 +71,8 @@ build/meetlint-listen --out a.jsonl --seconds 60 --volatile
 | `--install-voice-model` | Only get the voice models of `--voices` ready (downloading them if needed), and end |
 | `--input <file>` | Transcribe an audio file (as `others`) instead of capturing, as fast as it can, and end. For trying things out, `--voices` especially |
 
-With `--voices`: `MEETLINT_VOICE_THRESHOLD` (default 0.35) is how alike a line must sound to a voice heard in the
-meeting to be that voice (higher splits more), `MEETLINT_KNOWN_VOICE_THRESHOLD` (default 0.45) the same for a voice
+With `--voices`: `MEETLINT_VOICE_THRESHOLD` (default 0.5) is how alike a line must sound to a voice heard in the
+meeting to be that voice (higher splits more), `MEETLINT_KNOWN_VOICE_THRESHOLD` (default 0.55) the same for a voice
 remembered from an earlier meeting, `MEETLINT_VOICE_ADAPT_THRESHOLD` (default 0.75) how alike what was heard of
 someone recognized (not named) must be to what is remembered of them for it to be added there, and
 `MEETLINT_VOICE_DEBUG=1` prints each comparison, and how long telling took, to stderr. `make test-voices` checks it all

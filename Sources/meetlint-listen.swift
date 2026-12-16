@@ -18,10 +18,11 @@
 //   "voice 2", numbered in the order they are heard; lines under a second get none, and so does each voice's first
 //   line (a voice is numbered when it is heard again, so that one odd-sounding line does not add a participant). Runs on this Mac;
 //   voices named in Meetlint are remembered in voices.json in MEETLINT_DIR (default ~/.local/share/meetlint) and
-//   recognized in later meetings ("Voice 2 is 田中 (known voice)"; MEETLINT_KNOWN_VOICE_THRESHOLD, default 0.45; what is
+//   recognized in later meetings ("Voice 2 is 田中 (known voice)"; MEETLINT_KNOWN_VOICE_THRESHOLD, default 0.55; what is
 //   heard of them is added there when as alike as MEETLINT_VOICE_ADAPT_THRESHOLD, default 0.75, or when named);
-//   the first run downloads the voice model (about 20 MB, from Hugging Face). MEETLINT_VOICE_THRESHOLD (default 0.35)
-//   sets how alike two lines must sound to be the same voice: higher splits more.
+//   the first run downloads the voice model (about 20 MB, from Hugging Face). MEETLINT_VOICE_THRESHOLD (default 0.5)
+//   sets how alike two lines must sound to be the same voice: higher splits more. A voice learns only from a line of
+//   2 s or more that is clearly theirs (0.1 beyond the threshold), so that it cannot drift towards someone else.
 // --install-voice-model: only get the voice model of --voices ready (downloading it if it is not on this Mac), and end.
 //   Prints nothing when it is ready already. Meetlint runs this when the setting is turned on, and at launch while it is on.
 // --install-model: only get the speech model for the language ready (downloading it if it is not on this Mac), and end.
@@ -178,6 +179,8 @@ final class Output: @unchecked Sendable {
 final class Voices: @unchecked Sendable {
     private let manager: OfflineDiarizerManager
     private let threshold: Float
+    /// How far beyond its threshold a line must be for a voice to learn from it.
+    private let learnMargin: Float = 0.1
     private let knownThreshold: Float
     private let lock = NSLock()
     private let rate = 16_000
@@ -277,8 +280,8 @@ final class Voices: @unchecked Sendable {
         manager.initialize(models: models)
         if progress.lock.withLock({ progress.started }) { print("Installed the voice model") }
         let environment = ProcessInfo.processInfo.environment
-        let threshold = environment["MEETLINT_VOICE_THRESHOLD"].flatMap(Float.init) ?? 0.35
-        let knownThreshold = environment["MEETLINT_KNOWN_VOICE_THRESHOLD"].flatMap(Float.init) ?? 0.45
+        let threshold = environment["MEETLINT_VOICE_THRESHOLD"].flatMap(Float.init) ?? 0.5
+        let knownThreshold = environment["MEETLINT_KNOWN_VOICE_THRESHOLD"].flatMap(Float.init) ?? 0.55
         return Voices(manager: manager, threshold: threshold, knownThreshold: knownThreshold)
     }
 
@@ -399,12 +402,16 @@ final class Voices: @unchecked Sendable {
             if seconds >= 2 { voices.append(Voice(mean: embedding, count: 1, number: nil, heard: embedding, heardCount: 1)) }
             return nil
         }
-        let n = Float(voices[best].count)
-        voices[best].mean = zip(voices[best].mean, embedding).map { ($0 * n + $1) / (n + 1) }
-        voices[best].count += 1
-        let h = Float(voices[best].heardCount)
-        voices[best].heard = h == 0 ? embedding : zip(voices[best].heard, embedding).map { ($0 * h + $1) / (h + 1) }
-        voices[best].heardCount += 1
+        // Learned from only when clearly theirs, and long enough to trust: a line of someone else that only just
+        // passes would otherwise move the voice towards them, and then take more and more of their lines.
+        if seconds >= 2, bestMargin >= learnMargin {
+            let n = Float(voices[best].count)
+            voices[best].mean = zip(voices[best].mean, embedding).map { ($0 * n + $1) / (n + 1) }
+            voices[best].count += 1
+            let h = Float(voices[best].heardCount)
+            voices[best].heard = h == 0 ? embedding : zip(voices[best].heard, embedding).map { ($0 * h + $1) / (h + 1) }
+            voices[best].heardCount += 1
+        }
         if voices[best].number == nil {
             given += 1
             voices[best].number = given
