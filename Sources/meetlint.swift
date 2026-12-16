@@ -4610,108 +4610,145 @@ struct SettingsView: View {
     @State private var appearance = Appearance.current
 
     var body: some View {
-        // Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of
-        // running out of the window.
-        Form {
-            Section {
-                Picker("Meetings are spoken in", selection: $store.languageSetting) {
-                    Text("Automatic (\(MeetingLanguage.system.label))").tag("auto")
-                    ForEach(MeetingLanguage.allCases) { Text($0.label).tag($0.rawValue) }
-                }
-                .disabled(options.languageGiven)
-            } footer: {
-                note(options.languageGiven
-                     ? "Set by --language or --locale when Meetlint was started."
-                     : "What is transcribed, what Claude writes in, and which technical terms it corrects. A meeting under way keeps its language; the next one uses this.")
-            }
-            Section {
-                Picker("Appearance", selection: Binding(get: { appearance }, set: { Appearance.current = $0; appearance = $0 })) {
-                    ForEach(Appearance.allCases) { Text($0.label).tag($0) }
-                }
-            }
-            Section {
-                Toggle("Let Claude read GitHub", isOn: Binding(get: { gitHub }, set: { Reach.gitHub = $0; gitHub = $0 }))
-            } footer: {
-                note("Issues, pull requests, releases and CI runs of the chosen repositories' GitHub remotes, with gh as you are signed in. Only reading, and only those repositories: anything else is refused. Off, Claude cannot use gh at all. From the next meeting.")
-            }
-            Section {
-                Toggle("Tell the other participants apart by voice (experimental)", isOn: Binding(get: { voices }, set: {
-                    Reach.voices = $0
-                    voices = $0
-                    if $0 { Store.shared.prepareVoiceModel() } else { store.voiceModel = nil }   // now, rather than when the next meeting starts
-                }))
-                switch store.voiceModel {
-                case .downloading(let fraction)?:
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Downloading the voice model… \(Int(fraction * 100))%").font(.caption)
-                        ProgressView(value: fraction)
-                    }
-                case .failed(let reason)?:
-                    Label("Could not download the voice model. Check the network connection; it is tried again when a meeting starts. (\(reason))",
-                          systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                case nil:
-                    EmptyView()
-                }
-            } footer: {
-                note("Their lines and the summaries then say which of them spoke (Voice 1, Voice 2), so that you and Claude can tell who said what. On this Mac; turning it on downloads a voice model of about 20 MB from Hugging Face, once. Short lines and people talking at once can be told wrong. From the next meeting.\n\nClick a voice's tag to say who it is: their voice is then remembered under that name, to know them in later meetings. A voice recognized as someone remembered, given another name, is someone else, and what is remembered of that person is left as it is. When two people were taken for each other, Swap… their names instead. Click who said a line to give it to someone else. Names given before listening again stay on those cards only.")
-            }
-            if voices || !remembered.isEmpty {
-                Section {
-                    HStack {
-                        Text(remembered.isEmpty ? "None yet" : remembered.count == 1 ? "1 voice" : "\(remembered.count) voices")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Forget All…", role: .destructive) { confirmingForget = true }
-                            .disabled(remembered.isEmpty)
-                            .confirmationDialog("Forget every remembered voice?", isPresented: $confirmingForget) {
-                                Button("Forget All", role: .destructive) {
-                                    RememberedVoices.forgetAll()
-                                    remembered = RememberedVoices.load()
-                                }
-                            } message: {
-                                Text("Later meetings will not know anyone until you name them again.")
-                            }
-                    }
-                } header: {
-                    Text("Remembered voices")
-                } footer: {
-                    note("The voices you name in a meeting, kept on this Mac (voices.json in Meetlint's folder) as numbers that describe how they sound, not as recordings, so that a later meeting knows them. Forgotten, they are gone.")
-                }
-            }
-            if AppBundle.contents != nil {
-                Section {
-                    Toggle("Show 🔴 REC in Claude Code's status line", isOn: Binding(
-                        get: { statusLine },
-                        set: { shown in
-                            statusLineOutput = AppBundle.setStatusLine(shown)
-                            statusLine = AppBundle.statusLineShown
-                        }))
-                } footer: {
-                    note(statusLineOutput.isEmpty
-                         ? "While a meeting is transcribed, so that you know from any Claude Code session. A status line you have stays, after it. Changes ~/.claude/settings.json (backed up first)."
-                         : statusLineOutput.trimmingCharacters(in: .whitespacesAndNewlines))
-                }
-                Section {
-                    Toggle("Check for new versions", isOn: Binding(
-                        get: { checkUpdates },
-                        set: { on in
-                            Updates.enabled = on
-                            checkUpdates = on
-                            if on { Task { await Updates.check() } } else { store.dismiss("update") }
-                        }))
-                } footer: {
-                    note("Once a day, asks GitHub which version of Meetlint is the latest. Nothing about your meetings is sent.")
-                }
-            }
+        // Tabs, as in macOS's own settings windows: a page each for the app, what Claude may read, and voices.
+        TabView {
+            page { general }.tabItem { Label("General", systemImage: "gearshape") }
+            page { claude }.tabItem { Label("Claude", systemImage: "sparkle") }
+            page { voicesPage }.tabItem { Label("Voices", systemImage: "waveform") }
         }
-        .formStyle(.grouped)
-        .frame(width: 460)
         // The transcriber writes voices.json while Settings may be open: read it again when it may have changed.
         .onAppear { remembered = RememberedVoices.load() }
         .onChange(of: store.rememberedVoicesChanged) { remembered = RememberedVoices.load() }
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of running
+    /// out of the window.
+    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Form { content() }
+            .formStyle(.grouped)
+            .frame(width: 460)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var general: some View {
+        Section {
+            Picker("Meetings are spoken in", selection: $store.languageSetting) {
+                Text("Automatic (\(MeetingLanguage.system.label))").tag("auto")
+                ForEach(MeetingLanguage.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+            .disabled(options.languageGiven)
+        } footer: {
+            note(options.languageGiven
+                 ? "Set by --language or --locale when Meetlint was started."
+                 : "What is transcribed, what Claude writes in, and which technical terms it corrects. A meeting under way keeps its language; the next one uses this.")
+        }
+        Section {
+            Picker("Appearance", selection: Binding(get: { appearance }, set: { Appearance.current = $0; appearance = $0 })) {
+                ForEach(Appearance.allCases) { Text($0.label).tag($0) }
+            }
+        }
+        if AppBundle.contents != nil {
+            Section {
+                Toggle("Show 🔴 REC in Claude Code's status line", isOn: Binding(
+                    get: { statusLine },
+                    set: { shown in
+                        statusLineOutput = AppBundle.setStatusLine(shown)
+                        statusLine = AppBundle.statusLineShown
+                    }))
+            } footer: {
+                note(statusLineOutput.isEmpty
+                     ? "While a meeting is transcribed, so that you know from any Claude Code session. A status line you have stays, after it. Changes ~/.claude/settings.json (backed up first)."
+                     : statusLineOutput.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            Section {
+                Toggle("Check for new versions", isOn: Binding(
+                    get: { checkUpdates },
+                    set: { on in
+                        Updates.enabled = on
+                        checkUpdates = on
+                        if on { Task { await Updates.check() } } else { store.dismiss("update") }
+                    }))
+            } footer: {
+                note("Once a day, asks GitHub which version of Meetlint is the latest. Nothing about your meetings is sent.")
+            }
+        }
+    }
+
+    @ViewBuilder private var claude: some View {
+        Section {
+            Toggle("Let Claude read GitHub", isOn: Binding(get: { gitHub }, set: { Reach.gitHub = $0; gitHub = $0 }))
+        } footer: {
+            note("Issues, pull requests, releases and CI runs of the chosen repositories' GitHub remotes, with gh as you are signed in. Only reading, and only those repositories: anything else is refused. Off, Claude cannot use gh at all. From the next meeting.")
+        }
+    }
+
+    @ViewBuilder private var voicesPage: some View {
+        Section {
+            Toggle("Tell the other participants apart by voice (experimental)", isOn: Binding(get: { voices }, set: {
+                Reach.voices = $0
+                voices = $0
+                if $0 { Store.shared.prepareVoiceModel() } else { store.voiceModel = nil }   // now, rather than when the next meeting starts
+            }))
+            switch store.voiceModel {
+            case .downloading(let fraction)?:
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Downloading the voice model… \(Int(fraction * 100))%").font(.caption)
+                    ProgressView(value: fraction)
+                }
+            case .failed(let reason)?:
+                Label("Could not download the voice model. Check the network connection; it is tried again when a meeting starts. (\(reason))",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            case nil:
+                EmptyView()
+            }
+        } footer: {
+            note("Their lines and the summaries then say which of them spoke (Voice 1, Voice 2). On this Mac; turning it on downloads a voice model of about 20 MB from Hugging Face, once. Short lines and people talking at once can be told wrong. From the next meeting.")
+        }
+        if voices || !remembered.isEmpty { rememberedSection }
+        if voices {
+            Section {
+                hint("tag", "Click a voice's tag to say who it is.")
+                hint("person.fill.questionmark", "Recognized as someone, but it is someone else: type who it is. What is remembered of the one it was taken for is left as it is.")
+                hint("arrow.left.arrow.right", "Two people taken for each other: Swap… their names.")
+                hint("text.bubble", "One line taken for the wrong person: open what a summary sums up, and click who said it.")
+            } header: {
+                Text("When a voice is told wrong")
+            }
+        }
+    }
+
+    private var rememberedSection: some View {
+        Section {
+            HStack {
+                Text(remembered.isEmpty ? "None yet" : remembered.count == 1 ? "1 voice" : "\(remembered.count) voices")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Forget All…", role: .destructive) { confirmingForget = true }
+                    .disabled(remembered.isEmpty)
+                    .confirmationDialog("Forget every remembered voice?", isPresented: $confirmingForget) {
+                        Button("Forget All", role: .destructive) {
+                            RememberedVoices.forgetAll()
+                            remembered = RememberedVoices.load()
+                        }
+                    } message: {
+                        Text("Later meetings will not know anyone until you name them again.")
+                    }
+            }
+        } header: {
+            Text("Remembered voices")
+        } footer: {
+            note("The voices you name, kept on this Mac (voices.json in Meetlint's folder) as numbers that describe how they sound, not as recordings, so that a later meeting knows them. Forgotten, they are gone.")
+        }
+    }
+
+    private func hint(_ symbol: String, _ text: String) -> some View {
+        Label {
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.secondary)
+        }
     }
 
     private func note(_ text: String) -> some View {
@@ -4723,14 +4760,14 @@ struct SettingsView: View {
     }
 }
 
-/// The voice number in a transcript line, "[others 6.5-10.8 recv 12.2s voice 2] …": which of the other participants
-/// spoke (meetlint-listen --voices). nil when the line has none.
 /// "12.3-15.6" of "[others 12.3-15.6 recv 16.0s voice 2] …": where in its run of the transcriber a line was said.
 func lineKey(_ line: String) -> String? {
     guard line.hasPrefix("[others "), let range = line.range(of: #"^\[others [0-9.]+-[0-9.]+ "#, options: .regularExpression) else { return nil }
     return String(line[range].dropFirst("[others ".count).dropLast())
 }
 
+/// The voice number in a transcript line, "[others 6.5-10.8 recv 12.2s voice 2] …": which of the other participants
+/// spoke (meetlint-listen --voices). nil when the line has none.
 func voiceNumber(_ line: String) -> Int? {
     guard line.hasPrefix("[others "), let close = line.firstIndex(of: "]"),
           let range = line[..<close].range(of: " voice ") else { return nil }
