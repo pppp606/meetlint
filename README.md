@@ -355,7 +355,7 @@ is still given to both claudes. `--topic <text>` with `--repo` prepares before l
 
 The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
 `~/.local/share/meetlint/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points", "speakers", "utterances"}` or
-`{"type": "answer", "time", "utterances": [{"speaker", "text", "line", "voice", "name", "voiceAsHeard"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
+`{"type": "answer", "time", "utterances": [{"speaker", "text", "line", "textAsHeard", "voice", "name", "voiceAsHeard"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
 (and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` (`kind`
 `carried` for a question still open from an earlier meeting) with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
@@ -399,12 +399,17 @@ transcriber if the window started it.
   and updates leave them alone. English forms are matched as whole words, regardless of case. Apple's recognizer cannot be given them (`SpeechTranscriber` ignores contextual strings; in
   a test `DictationTranscriber` used them for one word and recognized the rest worse), so they are used afterwards: when
   a summary, or what it was made from, has a heard form, Haiku judges from the transcript which ones were meant as the
-  term, and those are replaced in the summary (the JSON keeps the summary as made under `pointsAsHeard`); and the claudes
+  term, and those are replaced in the summary and in the lines it was made from, on every card that shows them (the JSON
+  keeps the summary as made under `pointsAsHeard` and a line as heard under `textAsHeard`; hovering a line shows it). Lines
+  are put right once they are summed up, so not at once, and not with `--no-summary` or without Apple Intelligence; the
+  full transcript and `current.log` stay as heard. The claudes
   that answer and check are told which terms in their lines may have been misheard. A heard form followed by ー, or
   inside a Latin word, or already the right form, is left alone. `MEETLINT_VOCABULARY` points to another directory
   like it, or to one file for every language.
-- **Project terms.** The preparation also picks up words particular to the project from what it read (names of
-  features and screens, internal abbreviations, the services it uses; not people's names), and keeps them per repository
+- **Project terms.** The first time a repository is chosen, a claude of its own (`--model`) reads it in the background
+  and picks up words particular to the project (names of features and screens, internal abbreviations, the services it
+  uses; not people's names). It happens once, when the repository has no terms file: delete the file to have it read
+  again. The preparation adds those it comes across. They are kept per repository
   in `~/.local/share/meetlint/terms/<repository>-<hash>.txt`, one a line, the newest 100 (edit it freely). Both
   claudes are told them, and every summary is given to Haiku with them, to find them misheard (only a word that is in
   the transcript is replaced). They grow with each meeting prepared; the JSON has those picked up under `prepared.terms`.

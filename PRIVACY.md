@@ -28,8 +28,9 @@ data, no crash reports. This page says where your meeting's data goes, so that y
 
 ## What leaves your Mac, and only when
 
-- **To Anthropic, through your Claude Code.** To answer questions and check what is said, Meetlint gives parts of the
-  transcript to the Claude Code on your Mac, which sends them to Anthropic with your own account, as any Claude Code
+- **To Anthropic, through your Claude Code.** To answer questions, check what is said and correct misheard terms,
+  Meetlint gives parts of the transcript to the Claude Code on your Mac, and has it read the repositories you choose (a
+  new one as soon as you choose it, to pick up the project's terms). Claude Code sends them to Anthropic with your own account, as any Claude Code
   session does. How Anthropic handles them is set by your agreement with Anthropic and your Claude settings, not by
   Meetlint. Whether they may be used to train models is your account's privacy setting ("Help improve Claude" on
   claude.ai, for Free, Pro and Max); on Team, Enterprise and the API they are not used for training by default.

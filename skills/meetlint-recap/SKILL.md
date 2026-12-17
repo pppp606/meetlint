@@ -46,7 +46,8 @@ Each entry has a `type`:
   transcript lines it sums up, as in `answer`.
 - `answer`: a technical question from the meeting and what Claude found in the code. `utterances` are the transcript
   lines it answered (`speaker` is `me`, the user, or `others`; for others, `voice` and `name` when known, and `voiceAsHeard` when the user
-  gave the line to another voice than it was heard as), `answer` the finding with `repository/path:line`
+  gave the line to another voice than it was heard as; `textAsHeard` is the line before misheard terms in `text` were
+  corrected), `answer` the finding with `repository/path:line`
   evidence, `followUps` questions the user typed afterwards with their answers, `error` if it failed.
 - `suggestion`: a question Claude suggested the meeting settle, because what was said conflicts with the code or the
   documents. `kind` (`conflict`, `premise`, `impact`, or `carried`: still open from an earlier meeting), `issue`, `question`, `evidence`, and `status`: `resolved` (the user
