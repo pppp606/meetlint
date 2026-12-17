@@ -8,7 +8,7 @@ What changed in each version of Meetlint. The release on GitHub takes its notes 
 ### New
 - **A new repository's terms, picked up by themselves.** The first time you choose a repository, Claude reads it once in
   the background for the names and words of the project, without Prepare. They are used to correct what speech
-  recognition mishears.
+  recognition mishears. They are kept apart from the terms preparations add, so that those do not push them out.
 - **Misheard terms are put right in what was said, too**, not only in the summaries. Hover a line to see it as heard.
 
 ## 0.2.1 — 2026-12-16

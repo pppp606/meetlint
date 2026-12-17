@@ -410,7 +410,9 @@ transcriber if the window started it.
   and picks up words particular to the project (names of features and screens, internal abbreviations, the services it
   uses; not people's names). It happens once, when the repository has no terms file: delete the file to have it read
   again. The preparation adds those it comes across. They are kept per repository
-  in `~/.local/share/meetlint/terms/<repository>-<hash>.txt`, one a line, the newest 100 (edit it freely). Both
+  in `~/.local/share/meetlint/terms/<repository>-<hash>.txt`, one a line (edit it freely), in two parts: those read
+  from the repository, all kept (up to 60, the most likely first), and under `# Added by preparations` those the
+  preparations added, the newest 100. Both
   claudes are told them, and every summary is given to Haiku with them, to find them misheard (only a word that is in
   the transcript is replaced). They grow with each meeting prepared; the JSON has those picked up under `prepared.terms`.
 - `--replay <file>` delivers batches from a file (separated by blank lines) instead of listening, and `--sample` shows made-up cards; both are for trying the window out.

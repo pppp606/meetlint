@@ -1483,7 +1483,7 @@ final class Store: ObservableObject {
                 guard event["type"] as? String == "result", let picker, store.termPickers[repo] === picker else { return }
                 store.count(event, as: .terms)
                 if event["is_error"] as? Bool != true {
-                    ProjectTerms.add(ProjectTerms.parse(event["result"] as? String ?? ""), to: repo, evenIfNone: true)
+                    ProjectTerms.add(ProjectTerms.parse(event["result"] as? String ?? ""), to: repo, picked: true)
                 }
                 store.stopPickingTerms(repo)
             }
@@ -2974,7 +2974,11 @@ struct Vocabulary {
 enum ProjectTerms {
     static let directory = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
         ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/terms"
+    /// Those read from the repository (pickTerms) are all kept; those the preparations add, the newest `limit`.
     static let limit = 100
+    static let pickedLimit = 60
+    /// The line in a terms file after which come the terms added by preparations (before it, those read from the repository).
+    static let preparedMarker = "# Added by preparations"
 
     static func file(_ repository: String) -> String {
         // FNV-1a: stable across launches, unlike hashValue.
@@ -2983,10 +2987,16 @@ enum ProjectTerms {
         return directory + "/" + (repository as NSString).lastPathComponent + "-" + String(hash % 0xFFFFFF, radix: 16) + ".txt"
     }
 
-    static func load(_ repository: String) -> [String] {
-        guard let text = try? String(contentsOfFile: file(repository), encoding: .utf8) else { return [] }
-        return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.hasPrefix("#") && isTerm($0) }
+    /// A repository's terms: those read from it (most likely first), and those preparations added (newest last). A file
+    /// without the marker (written before there were two parts) has only the latter.
+    static func sections(_ repository: String) -> (picked: [String], prepared: [String]) {
+        guard let text = try? String(contentsOfFile: file(repository), encoding: .utf8) else { return ([], []) }
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let marker = lines.firstIndex(where: { $0.hasPrefix(preparedMarker) }) else {
+            return ([], lines.filter { !$0.hasPrefix("#") && isTerm($0) })
+        }
+        let terms = { (part: ArraySlice<String>) in part.filter { !$0.hasPrefix("#") && isTerm($0) } }
+        return (terms(lines[..<marker]), terms(lines[(marker + 1)...]))
     }
 
     /// Terms go into later meetings' prompts, and the preparation that picks them reads earlier meetings, which anyone
@@ -2996,13 +3006,16 @@ enum ProjectTerms {
             && term.split(separator: " ").count <= 4
     }
 
-    /// The terms of all these repositories, newest first, at most `limit`.
+    /// The terms of all these repositories: those read from them, then those preparations added, newest first; at most
+    /// as many as one repository keeps, so that several do not crowd Haiku with candidates.
     static func load(_ repositories: [String]) -> [String] {
+        let parts = repositories.map(sections)
         var all: [String] = []
-        for term in repositories.flatMap({ load($0).reversed() }) where !all.contains(where: { $0.lowercased() == term.lowercased() }) {
+        for term in parts.flatMap(\.picked) + parts.flatMap({ $0.prepared.reversed() })
+        where !all.contains(where: { $0.lowercased() == term.lowercased() }) {
             all.append(term)
         }
-        return Array(all.prefix(limit))
+        return Array(all.prefix(pickedLimit + limit))
     }
 
     static let pickerPrompt = """
@@ -3032,17 +3045,31 @@ enum ProjectTerms {
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " `\"'「」")) }.filter(isTerm)
     }
 
-    /// Adds terms (one seen again moves to the end), keeping the newest `limit`. `evenIfNone` leaves a file without terms
-    /// when there are none, so that the repository is not read again for them.
-    static func add(_ terms: [String], to repository: String, evenIfNone: Bool = false) {
+    /// Adds terms. `picked`: read from the repository (pickTerms), most likely first; they replace those read before and
+    /// are all kept (up to `pickedLimit`), and a file is left even when there are none, so that the repository is not read
+    /// again for them. Otherwise added by a preparation: one already there moves to the end, the newest `limit` are kept,
+    /// and one read from the repository is not added twice.
+    static func add(_ terms: [String], to repository: String, picked: Bool = false) {
         let new = terms.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " `\"'「」")) }
             .filter(isTerm)
-        guard !new.isEmpty || evenIfNone else { return }
-        var list = load(repository).filter { old in !new.contains { $0.lowercased() == old.lowercased() } } + new
-        if list.count > limit { list.removeFirst(list.count - limit) }
+        guard !new.isEmpty || picked else { return }
+        let isNew = { (old: String) in new.contains { $0.lowercased() == old.lowercased() } }
+        var (pickedTerms, prepared) = sections(repository)
+        if picked {
+            pickedTerms = Array(new.prefix(pickedLimit))
+            prepared.removeAll(where: isNew)
+        } else {
+            prepared = prepared.filter { !isNew($0) }
+                + new.filter { term in !pickedTerms.contains { $0.lowercased() == term.lowercased() } }
+            if prepared.count > limit { prepared.removeFirst(prepared.count - limit) }
+        }
         try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-        let header = "# Terms of \(repository), picked up by Meetlint. One a line; edit freely.\n"
-        try? (header + list.joined(separator: "\n") + "\n").write(toFile: file(repository), atomically: true, encoding: .utf8)
+        let text = "# Terms of \(repository), picked up by Meetlint. One a line; edit freely.\n"
+            + "# Read from the repository, most likely first (all kept):\n"
+            + pickedTerms.map { $0 + "\n" }.joined()
+            + "\(preparedMarker) (the newest \(limit) are kept, newest last):\n"
+            + prepared.map { $0 + "\n" }.joined()
+        try? text.write(toFile: file(repository), atomically: true, encoding: .utf8)
     }
 
     /// For a claude's system prompt ("" when none).
